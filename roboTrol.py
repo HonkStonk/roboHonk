@@ -1,3 +1,5 @@
+from threading import Lock, Thread
+
 from flask import Flask, Response, render_template, jsonify, request
 from picamera2 import Picamera2
 
@@ -99,12 +101,44 @@ servos.rightMotor(right_motor_speed)
 
 # Camera position state
 camera_position = 0.5  # Start in middle position (0.0 = down, 1.0 = up)
+camera_position_lock = Lock()
 servos.camServo(camera_position)
 
 motor_base_speed = hwDef.motorMinFwd
 steering_offset = 0.0
 movement_state = "stop"
 MAX_MOTOR_SPEED = 1.0
+
+BATTERY_SAMPLE_INTERVAL = 1.0
+BATTERY_FILTER_ALPHA = 0.3
+battery_reading = None
+
+
+def sample_battery():
+    """Keep the latest filtered voltage and its derived percentage ready for requests."""
+    global battery_reading
+    filtered_voltage = None
+    while True:
+        try:
+            voltage = bat.getPackVoltage()
+        except OSError as error:
+            app.logger.warning("Battery ADC read failed: %s", error)
+        else:
+            if filtered_voltage is None:
+                filtered_voltage = voltage
+            else:
+                filtered_voltage = (
+                    BATTERY_FILTER_ALPHA * voltage
+                    + (1 - BATTERY_FILTER_ALPHA) * filtered_voltage
+                )
+            battery_reading = {
+                "battery_percentage": bat.getPackSOC(filtered_voltage),
+                "battery_voltage": filtered_voltage,
+            }
+        time.sleep(BATTERY_SAMPLE_INTERVAL)
+
+
+Thread(target=sample_battery, name="battery-sampler", daemon=True).start()
 
 
 def generate_frames():
@@ -334,9 +368,11 @@ def index():
 
 @app.route("/battery")
 def battery_status():
-    """Return the current battery percentage."""
-    soc = bat.getPackSOC()
-    return jsonify({"battery_percentage": soc})
+    """Return the cached battery reading without waiting on the ADC."""
+    reading = battery_reading
+    if reading is None:
+        return jsonify({"error": "Battery reading unavailable"}), 503
+    return jsonify(reading)
 
 
 @app.route("/move_servo", methods=["POST"])
@@ -344,12 +380,17 @@ def move_servo():
     """Handle requests to move the camera servo."""
     global camera_position
     direction = request.json.get("direction")
-    if direction == "up":
-        camera_position = min(camera_position + 0.05, 1.0)
-    elif direction == "down":
-        camera_position = max(camera_position - 0.05, 0.0)
-    servos.camServo(camera_position)
-    return jsonify({"camera_position": camera_position})
+    step = 0.01 if request.json.get("fine") is True else 0.05
+    with camera_position_lock:
+        target = camera_position
+        if direction == "up":
+            target = min(round(camera_position + step, 2), 1.0)
+        elif direction == "down":
+            target = max(round(camera_position - step, 2), 0.0)
+        if target != camera_position:
+            servos.camServo(target)
+            camera_position = target
+        return jsonify({"camera_position": camera_position})
 
 
 @app.route("/control_motors", methods=["POST"])

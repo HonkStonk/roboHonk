@@ -21,9 +21,9 @@
     <!-- Video Stream -->
     <img src="{{ url_for('video_feed') }}" width="640" height="360" alt="Video Feed">
 
-    <!-- Battery Percentage -->
+    <!-- Battery Status -->
     <div id="battery">
-        Battery: <span id="battery_percentage">Loading...</span>%
+        Battery: <span id="battery_reading">Loading...</span>
     </div>
 
     <!-- Servo Controls -->
@@ -45,20 +45,30 @@
         // Fetch battery status every 5 seconds
         function fetchBatteryStatus() {
             fetch('/battery')
-                .then(response => response.json())
+                .then(response => {
+                    if (!response.ok) throw new Error('Battery request failed');
+                    return response.json();
+                })
                 .then(data => {
-                    document.getElementById('battery_percentage').innerText = data.battery_percentage;
+                    const percentage = data.battery_percentage.toFixed(1);
+                    const voltage = data.battery_voltage.toFixed(2);
+                    document.getElementById('battery_reading').textContent = `${percentage}% (${voltage}V)`;
+                })
+                .catch(() => {
+                    document.getElementById('battery_reading').textContent = 'Unavailable';
                 });
         }
         setInterval(fetchBatteryStatus, 5000);
         fetchBatteryStatus();
 
         // Move the servo up or down
-        function moveServo(direction) {
-            fetch('/move_servo', {
+        function moveServo(direction, fine = false) {
+            return fetch('/move_servo', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ direction: direction })
+                body: JSON.stringify({ direction, fine })
+            }).catch(error => {
+                console.error('Camera tilt request failed', error);
             });
         }
 
@@ -73,8 +83,47 @@
     </script>
     <script>
     let keysPressed = {};
+    let tiltKey = null;
+    let tiltTimer = null;
+    let tiltRequestPending = false;
+    const tiltHoldDelay = 150;
+    const tiltRepeatInterval = 40;
+
+    function stepCameraTilt() {
+        if (tiltRequestPending) return;
+        tiltRequestPending = true;
+        moveServo(tiltKey === 'w' ? 'up' : 'down', true).finally(() => {
+            tiltRequestPending = false;
+        });
+    }
+
+    function repeatCameraTilt() {
+        stepCameraTilt();
+        tiltTimer = setTimeout(repeatCameraTilt, tiltRepeatInterval);
+    }
+
+    function stopCameraTilt() {
+        clearTimeout(tiltTimer);
+        tiltTimer = null;
+        tiltKey = null;
+    }
+
+    window.addEventListener('blur', stopCameraTilt);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) stopCameraTilt();
+    });
 
     document.addEventListener('keydown', function(event) {
+        const key = event.key.toLowerCase();
+        if (key === 'w' || key === 's') {
+            if (event.repeat || key === tiltKey) return;
+            stopCameraTilt();
+            tiltKey = key;
+            stepCameraTilt();
+            tiltTimer = setTimeout(repeatCameraTilt, tiltHoldDelay);
+            return;
+        }
+
         if (keysPressed[event.key]) return; // Ignore if already held
         keysPressed[event.key] = true;
 
@@ -94,18 +143,12 @@
             case " ":
                 controlMotors("stop");
                 break;
-            case "w":
-            case "W":
-                moveServo("up");
-                break;
-            case "s":
-            case "S":
-                moveServo("down");
-                break;
         }
     });
 
     document.addEventListener('keyup', function(event) {
+        if (event.key.toLowerCase() === tiltKey) stopCameraTilt();
+
         delete keysPressed[event.key];
 
         if (["ArrowLeft", "ArrowRight"].includes(event.key)) {

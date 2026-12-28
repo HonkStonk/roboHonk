@@ -14,8 +14,10 @@ class packSensor:
     def getPackVoltage(self):
         return self.batInput.voltage * hwDef.batDivRatio
 
-    def getPackSOC(self):
-        self.cellAverageVoltage = (self.batInput.voltage * hwDef.batDivRatio) / 2
+    def getPackSOC(self, pack_voltage=None):
+        if pack_voltage is None:
+            pack_voltage = self.getPackVoltage()
+        self.cellAverageVoltage = pack_voltage / 2
         self.percentage = (
             (self.cellAverageVoltage - hwDef.batCellEmpty)
             / (hwDef.batCellFull - hwDef.batCellEmpty)
