@@ -2,162 +2,99 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=0.6">
-    <title>Robot Control</title>
-    <style>
-        #controls {
-            margin-top: 20px;
-        }
-        button {
-            padding: 10px;
-            font-size: 16px;
-            margin: 5px;
-        }
-    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#111512">
+    <title>RoboHonk</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='control.css') }}">
+    <script defer src="{{ url_for('static', filename='control.js') }}"></script>
 </head>
 <body>
-    <h1>Robot Control</h1>
+    <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+        <symbol id="icon-robot" viewBox="0 0 24 24"><path d="M12 5V2m-7 9H3v6h2m14-6h2v6h-2M7 6h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><path d="M9 11v2m6-2v2m-6 3h6"/></symbol>
+        <symbol id="icon-camera" viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+        <symbol id="icon-usb" viewBox="0 0 24 24"><path d="M12 19V3m-3 3 3-3 3 3M5 10v3a3 3 0 0 0 3 3h4m7-5v1a3 3 0 0 1-3 3h-4"/><circle cx="12" cy="21" r="2"/><circle cx="5" cy="8" r="2"/><path d="M17 7h4v4h-4z"/></symbol>
+        <symbol id="icon-up" viewBox="0 0 24 24"><path d="M12 20V4m-6 6 6-6 6 6"/></symbol>
+        <symbol id="icon-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></symbol>
+    </svg>
 
-    <!-- Video Stream -->
-    <img src="{{ url_for('video_feed') }}" width="640" height="360" alt="Video Feed">
+    <header class="masthead">
+        <div class="brand">
+            <span class="brand-mark"><svg><use href="#icon-robot"/></svg></span>
+            <h1>RoboHonk</h1>
+        </div>
+        <div class="battery" id="battery" aria-label="Battery">
+            <span class="battery-icon" aria-hidden="true"><span id="battery-level"></span></span>
+            <span id="battery-reading">—</span>
+            <span id="battery-voltage"></span>
+        </div>
+    </header>
 
-    <!-- Battery Status -->
-    <div id="battery">
-        Battery: <span id="battery_reading">Loading...</span>
-    </div>
+    <main class="dashboard">
+        <section class="video panel" aria-labelledby="camera-heading">
+            <div class="panel-heading">
+                <h2 id="camera-heading"><svg><use href="#icon-camera"/></svg> Robot camera</h2>
+                <span class="stream-status" id="stream-status">Connecting</span>
+            </div>
+            <div class="video-frame">
+                <img id="stream" data-src="{{ url_for('video_feed') }}" width="1920" height="1080" alt="View from the robot camera">
+            </div>
+            <div class="tilt">
+                <h3>Camera tilt</h3>
+                <div class="tilt-buttons">
+                    <button class="tilt-button" data-tilt="up" type="button" aria-label="Tilt camera up" title="Tilt up (W)">
+                        <svg><use href="#icon-camera"/></svg><svg><use href="#icon-up"/></svg><kbd>W</kbd>
+                    </button>
+                    <button class="tilt-button" data-tilt="down" type="button" aria-label="Tilt camera down" title="Tilt down (S)">
+                        <svg><use href="#icon-camera"/></svg><svg class="down"><use href="#icon-up"/></svg><kbd>S</kbd>
+                    </button>
+                </div>
+            </div>
+        </section>
 
-    <!-- Servo Controls -->
-    <div id="controls">
-        <button onclick="moveServo('up')">▲ Up</button>
-        <button onclick="moveServo('down')">▼ Down</button>
-    </div>
+        <div class="controls">
+            <section class="panel drive" aria-labelledby="drive-heading">
+                <div class="panel-heading"><h2 id="drive-heading">Drive</h2></div>
+                <div class="dpad">
+                    <button class="forward" data-drive="forward" type="button" aria-label="Forward" title="Forward (↑)"><svg><use href="#icon-up"/></svg> <span>Forward</span></button>
+                    <button class="left" data-drive="left" type="button" aria-label="Left" title="Left (←)"><svg class="turn-left"><use href="#icon-up"/></svg> <span>Left</span></button>
+                    <button class="stop" data-drive="stop" type="button" aria-label="Stop" title="Stop (Space)"><svg><use href="#icon-stop"/></svg> Stop</button>
+                    <button class="right" data-drive="right" type="button" aria-label="Right" title="Right (→)"><svg class="turn-right"><use href="#icon-up"/></svg> <span>Right</span></button>
+                    <button class="backward" data-drive="backward" type="button" aria-label="Backward" title="Backward (↓)"><svg class="down"><use href="#icon-up"/></svg> <span>Back</span></button>
+                </div>
+            </section>
 
-    <!-- Motor Controls -->
-    <div id="motor-controls">
-        <button onclick="controlMotors('forward')">▲ Forward</button><br>
-        <button onclick="controlMotors('left')">◀ Left</button>
-        <button onclick="controlMotors('stop')">■ Stop</button>
-        <button onclick="controlMotors('right')">▶ Right</button><br>
-        <button onclick="controlMotors('backward')">▼ Backward</button>
-    </div>
-
-    <script>
-        // Fetch battery status every 5 seconds
-        function fetchBatteryStatus() {
-            fetch('/battery')
-                .then(response => {
-                    if (!response.ok) throw new Error('Battery request failed');
-                    return response.json();
-                })
-                .then(data => {
-                    const percentage = data.battery_percentage.toFixed(1);
-                    const voltage = data.battery_voltage.toFixed(2);
-                    document.getElementById('battery_reading').textContent = `${percentage}% (${voltage}V)`;
-                })
-                .catch(() => {
-                    document.getElementById('battery_reading').textContent = 'Unavailable';
-                });
-        }
-        setInterval(fetchBatteryStatus, 5000);
-        fetchBatteryStatus();
-
-        // Move the servo up or down
-        function moveServo(direction, fine = false) {
-            return fetch('/move_servo', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ direction, fine })
-            }).catch(error => {
-                console.error('Camera tilt request failed', error);
-            });
-        }
-
-        // Control the motors
-        function controlMotors(action) {
-            fetch('/control_motors', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: action })
-            });
-        }
-    </script>
-    <script>
-    let keysPressed = {};
-    let tiltKey = null;
-    let tiltTimer = null;
-    let tiltRequestPending = false;
-    const tiltHoldDelay = 150;
-    const tiltRepeatInterval = 40;
-
-    function stepCameraTilt() {
-        if (tiltRequestPending) return;
-        tiltRequestPending = true;
-        moveServo(tiltKey === 'w' ? 'up' : 'down', true).finally(() => {
-            tiltRequestPending = false;
-        });
-    }
-
-    function repeatCameraTilt() {
-        stepCameraTilt();
-        tiltTimer = setTimeout(repeatCameraTilt, tiltRepeatInterval);
-    }
-
-    function stopCameraTilt() {
-        clearTimeout(tiltTimer);
-        tiltTimer = null;
-        tiltKey = null;
-    }
-
-    window.addEventListener('blur', stopCameraTilt);
-    document.addEventListener('visibilitychange', () => {
-        if (document.hidden) stopCameraTilt();
-    });
-
-    document.addEventListener('keydown', function(event) {
-        const key = event.key.toLowerCase();
-        if (key === 'w' || key === 's') {
-            if (event.repeat || key === tiltKey) return;
-            stopCameraTilt();
-            tiltKey = key;
-            stepCameraTilt();
-            tiltTimer = setTimeout(repeatCameraTilt, tiltHoldDelay);
-            return;
-        }
-
-        if (keysPressed[event.key]) return; // Ignore if already held
-        keysPressed[event.key] = true;
-
-        switch (event.key) {
-            case "ArrowUp":
-                controlMotors("forward");
-                break;
-            case "ArrowDown":
-                controlMotors("backward");
-                break;
-            case "ArrowLeft":
-                controlMotors("left");
-                break;
-            case "ArrowRight":
-                controlMotors("right");
-                break;
-            case " ":
-                controlMotors("stop");
-                break;
-        }
-    });
-
-    document.addEventListener('keyup', function(event) {
-        if (event.key.toLowerCase() === tiltKey) stopCameraTilt();
-
-        delete keysPressed[event.key];
-
-        if (["ArrowLeft", "ArrowRight"].includes(event.key)) {
-            // Only stop if we are not already moving forward/backward
-            if (!keysPressed["ArrowUp"] && !keysPressed["ArrowDown"]) {
-                controlMotors("stop");
-            }
-        }
-    });
-    </script>
+            <section class="panel coprocessor" aria-labelledby="coprocessor-heading">
+                <div class="panel-heading">
+                    <h2 id="coprocessor-heading"><svg><use href="#icon-usb"/></svg> Coprocessor</h2>
+                    <span class="connection" id="coprocessor-phase" data-phase="offline">Offline</span>
+                </div>
+                <div class="coprocessor-body">
+                    <p class="device-name">ESP32-S3-Zero</p>
+                    <p id="coprocessor-message" class="detail" role="status">Looking for a USB connection.</p>
+                    <div class="firmware-progress" id="firmware-progress" hidden>
+                        <progress id="flash-progress" max="100" aria-label="Firmware progress"></progress>
+                        <span id="flash-percent"></span>
+                    </div>
+                    <p class="detail firmware" id="firmware-version" hidden></p>
+                    <button type="button" class="install" id="install" hidden>Replace with RoboHonk firmware</button>
+                    <div class="led">
+                        <div class="led-heading">
+                            <h3>Onboard RGB</h3>
+                            <span id="led-preview" class="led-preview"><span id="led-dot"></span><span id="led-value">—</span></span>
+                        </div>
+                        <fieldset id="rgb-controls" disabled aria-label="Onboard RGB controls">
+                            <div class="swatches">
+                                <button type="button" data-color="#ff0000" style="--swatch:#ff0000">Red</button>
+                                <button type="button" data-color="#00ff00" style="--swatch:#00ff00">Green</button>
+                                <button type="button" data-color="#0000ff" style="--swatch:#0000ff">Blue</button>
+                                <button type="button" data-color="#000000" class="led-off">Off</button>
+                            </div>
+                        </fieldset>
+                        <p id="rgb-message" class="detail" role="status" hidden></p>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </main>
 </body>
 </html>

@@ -1,4 +1,5 @@
-from threading import Lock, Thread
+from concurrent.futures import CancelledError
+from threading import Condition, Lock, Thread, Timer
 
 from flask import Flask, Response, render_template, jsonify, request
 from picamera2 import Picamera2
@@ -15,11 +16,13 @@ from PIL import (
     Image,
 )  # Still useful for initial frame handling, although we'll use OpenCV drawing
 import hwDef
+from coprocessor import Coprocessor
 from packSensor import packSensor
 from servoController import ServoController
 import time  # Often useful for timing or delays if needed
 
 app = Flask(__name__)
+coprocessor = Coprocessor()
 
 # --- Object Detection Setup ---
 # Define the path to the pre-compiled IMX500 MobileNet SSD model
@@ -108,6 +111,9 @@ motor_base_speed = hwDef.motorMinFwd
 steering_offset = 0.0
 movement_state = "stop"
 MAX_MOTOR_SPEED = 1.0
+TURN_PULSE_SECONDS = 0.22
+motor_lock = Lock()
+turn_timer = None
 
 BATTERY_SAMPLE_INTERVAL = 1.0
 BATTERY_FILTER_ALPHA = 0.3
@@ -141,222 +147,152 @@ def sample_battery():
 Thread(target=sample_battery, name="battery-sampler", daemon=True).start()
 
 
-def generate_frames():
-    """
-    Captures frames from the camera, performs object detection,
-    draws bounding boxes, and yields the annotated frame.
-    """
-    while True:
-        request_obj = picam2.capture_request()
-        frame = request_obj.make_array(
-            "main"
-        )  # This is typically RGB or YUV from Picamera2
-        metadata = request_obj.get_metadata()
+def detection_boxes(frame, metadata):
+    """Return pixel-space annotations, or None when the sensor sends no inference."""
+    outputs = imx500.get_outputs(metadata, add_batch=True)
+    if not isinstance(outputs, (tuple, list)) or len(outputs) < 3:
+        return None
 
-        # Picamera2 make_array("main") often gives RGB.
-        # OpenCV drawing functions (rectangle, putText) expect BGR by default unless color is specified as RGB.
-        # cv2.imencode expects BGR or BGRA.
-        # If 'frame' is RGB, convert to BGR for OpenCV drawing and encoding.
-        annotated_frame_bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-
-        if imx500 is not None:
-            try:
-                # Call get_outputs with add_batch=True as seen in the demo script
-                outputs = imx500.get_outputs(metadata, add_batch=True)
-
-                if isinstance(outputs, (tuple, list)) and len(outputs) >= 3:
-                    # Based on the demo script, the outputs are structured as:
-                    # outputs[0]: boxes ([1, N, 4] with ymin, xmin, ymax, xmax)
-                    # outputs[1]: scores ([1, N])
-                    # outputs[2]: classes ([1, N]) -> These should be integer class IDs
-
-                    # Extract the tensors, taking the first element [0] for the single image in the batch
-                    raw_boxes_tensor = outputs[0][0]  # Shape [N, 4]
-                    scores_tensor = outputs[1][0]  # Shape [N]
-                    classes_tensor = outputs[2][
-                        0
-                    ]  # Shape [N] - Expected to be integer class IDs
-
-                    if (
-                        isinstance(raw_boxes_tensor, np.ndarray)
-                        and isinstance(scores_tensor, np.ndarray)
-                        and isinstance(classes_tensor, np.ndarray)
-                    ):
-                        # Determine the actual number of detections from the scores tensor length
-                        actual_num_detections = scores_tensor.shape[0]
-
-                        img_height, img_width, _ = annotated_frame_bgr.shape
-
-                        for i in range(actual_num_detections):
-                            scaled_confidence = scores_tensor[
-                                i
-                            ]  # Scores are already 0.0-1.0
-
-                            # Only process and draw high-confidence items
-                            if scaled_confidence > CONFIDENCE_THRESHOLD:
-
-                                # --- Class ID Interpretation (CORRECTED) ---
-                                # Use the integer class ID directly from the classes_tensor
-                                current_class_id = int(
-                                    classes_tensor[i]
-                                )  # Ensure it's an integer
-
-                                # Determine the label name using the correct integer class ID
-                                final_label_name = "Unknown"
-                                if 0 <= current_class_id < len(labels):
-                                    final_label_name = labels[current_class_id]
-                                else:
-                                    final_label_name = f"ClassID_OOB_{current_class_id}"  # Out of bounds
-
-                                print(
-                                    f"\n--- DETECTED (idx {i}, score {scaled_confidence:.2f} > {CONFIDENCE_THRESHOLD}) ---"
-                                )
-                                print(
-                                    f"  Class Info: ClassID={current_class_id} ('{final_label_name}')"
-                                )
-
-                                # Get raw box coordinates [ymin, xmin, ymax, xmax]
-                                # These are usually normalized (0.0 to 1.0) by the model
-                                ymin_raw, xmin_raw, ymax_raw, xmax_raw = (
-                                    raw_boxes_tensor[i]
-                                )
-                                print(
-                                    f"  Raw Box [ymin,xmin,ymax,xmax]: [{ymin_raw:.4f}, {xmin_raw:.4f}, {ymax_raw:.4f}, {xmax_raw:.4f}]"
-                                )
-
-                                # Check for invalid raw box dimensions
-                                if xmin_raw >= xmax_raw or ymin_raw >= ymax_raw:
-                                    print(
-                                        f"  WARNING: Invalid raw box dimensions (min >= max). Skipping this detection."
-                                    )
-                                    continue
-
-                                # The imx500.convert_inference_coords function expects (x, y, w, h)
-                                # If raw boxes are (ymin, xmin, ymax, xmax), convert them:
-                                box_norm_x = xmin_raw
-                                box_norm_y = ymin_raw
-                                box_norm_w = xmax_raw - xmin_raw
-                                box_norm_h = ymax_raw - ymin_raw
-
-                                coords_xywh_normalized = (
-                                    box_norm_x,
-                                    box_norm_y,
-                                    box_norm_w,
-                                    box_norm_h,
-                                )
-                                print(
-                                    f"  Normalized Box (x,y,w,h) for conversion: [{coords_xywh_normalized[0]:.4f}, {coords_xywh_normalized[1]:.4f}, {coords_xywh_normalized[2]:.4f}, {coords_xywh_normalized[3]:.4f}]"
-                                )
-
-                                # Check for invalid normalized box dimensions before scaling
-                                if box_norm_w <= 0 or box_norm_h <= 0:
-                                    print(
-                                        f"  WARNING: Normalized width or height is <= 0. This might result in zero drawable dimensions. W={box_norm_w:.4f}, H={box_norm_h:.4f}"
-                                    )
-                                    # Continue processing to see if convert_inference_coords handles it
-                                    # continue # Removed continue here
-
-                                scaled_coords_xywh = imx500.convert_inference_coords(
-                                    coords_xywh_normalized, metadata, picam2
-                                )
-                                print(
-                                    f"  Scaled Coords (x,y,w,h) from convert_inference_coords: {scaled_coords_xywh}"
-                                )
-
-                                if (
-                                    isinstance(scaled_coords_xywh, tuple)
-                                    and len(scaled_coords_xywh) == 4
-                                ):
-                                    x, y, w, h = (
-                                        scaled_coords_xywh  # These should be pixel values for drawing
-                                    )
-                                    x, y, w, h = (
-                                        int(x),
-                                        int(y),
-                                        int(w),
-                                        int(h),
-                                    )  # Ensure they are integers
-
-                                    # Clamp coordinates to be within frame boundaries for drawing
-                                    draw_x = max(0, x)
-                                    draw_y = max(0, y)
-                                    # Adjust width/height if x/y were clamped, to prevent drawing outside right/bottom edges
-                                    draw_w = max(0, min(w, img_width - draw_x))
-                                    draw_h = max(0, min(h, img_height - draw_y))
-
-                                    print(
-                                        f"  Drawable Coords (clamped x,y,w,h): [{draw_x}, {draw_y}, {draw_w}, {draw_h}]"
-                                    )
-                                    # Removed the "Skipping drawing" printout as drawing is now always attempted.
-
-                                    # Use the correct label name and scaled confidence
-                                    label_text = (
-                                        f"{final_label_name}: {scaled_confidence:.2f}"
-                                    )
-                                    color_bgr = (
-                                        0,
-                                        255,
-                                        0,
-                                    )  # Green in BGR for OpenCV
-
-                                    # Attempt to draw the rectangle and text regardless of draw_w/draw_h being zero
-                                    cv2.rectangle(
-                                        annotated_frame_bgr,
-                                        (draw_x, draw_y),
-                                        (draw_x + draw_w, draw_y + draw_h),
-                                        color_bgr,
-                                        2,
-                                    )
-                                    text_y_pos = max(15, draw_y - 10)
-                                    cv2.putText(
-                                        annotated_frame_bgr,
-                                        label_text,
-                                        (draw_x, text_y_pos),
-                                        cv2.FONT_HERSHEY_SIMPLEX,
-                                        0.7,
-                                        color_bgr,
-                                        2,
-                                    )
-
-                                else:
-                                    print(
-                                        f"  Warning: imx500.convert_inference_coords returned unexpected type or length: {type(scaled_coords_xywh)}, value: {scaled_coords_xywh}"
-                                    )
-                    else:  # outputs[0][0], outputs[1][0], or outputs[2][0] are not NumPy arrays
-                        print(
-                            "--- Expected output tensors (boxes, scores, classes) are not NumPy Arrays ---"
-                        )
-                elif outputs is None:
-                    print("--- IMX500 Outputs is None (possibly intermittent) ---")
-                else:  # Outputs structure unexpected
-                    print(
-                        f"--- Outputs structure is unexpected. Type: {type(outputs)}, Length: {len(outputs) if hasattr(outputs, '__len__') else 'N/A'} ---"
-                    )
-
-            except Exception as e:
-                print(f"Error processing object detection outputs: {e}")
-                import traceback
-
-                traceback.print_exc()
-
-        request_obj.release()
-
-        ret, buffer = cv2.imencode(".jpg", annotated_frame_bgr)  # Encode the BGR frame
-        if not ret:
-            print("Error encoding frame to JPEG")
+    boxes, scores, classes = (tensor[0] for tensor in outputs[:3])
+    height, width = frame.shape[:2]
+    annotations = []
+    for (ymin, xmin, ymax, xmax), score, class_id in zip(boxes, scores, classes):
+        if score <= CONFIDENCE_THRESHOLD or xmin >= xmax or ymin >= ymax:
             continue
-
-        yield (
-            b"--frame\r\n"
-            b"Content-Type: image/jpeg\r\n\r\n" + buffer.tobytes() + b"\r\n"
+        coords = imx500.convert_inference_coords(
+            (xmin, ymin, xmax - xmin, ymax - ymin), metadata, picam2
         )
+        x, y, w, h = map(int, coords)
+        x, y = max(0, x), max(0, y)
+        right, bottom = min(x + w, width - 1), min(y + h, height - 1)
+        if right <= x or bottom <= y:
+            continue
+        class_id = int(class_id)
+        label = labels[class_id] if 0 <= class_id < len(labels) else f"ClassID_OOB_{class_id}"
+        annotations.append((x, y, right, bottom, f"{label}: {score:.2f}"))
+    return annotations
+
+
+class CameraStream:
+    """Capture and annotate once, then publish the newest JPEG for each active size."""
+    def __init__(self):
+        self.changed = Condition()
+        self.viewers = {"full": 0, "compact": 0}
+        self.frames = {}
+        self.sequence = 0
+        Thread(target=self.capture, name="camera-stream", daemon=True).start()
+
+    @staticmethod
+    def next_request():
+        if not picam2.started:
+            picam2.start()
+        job = picam2.capture_request(wait=False)
+        try:
+            return picam2.wait(job, timeout=3)
+        except TimeoutError:
+            app.logger.warning("No camera frame for 3 seconds. Restarting capture.")
+            picam2.cancel_all_and_flush()
+            picam2.stop()
+            # A frame can finish as the timeout fires. Return that buffer too.
+            try:
+                late_frame = picam2.wait(job, timeout=0)
+            except (CancelledError, TimeoutError):
+                pass
+            else:
+                late_frame.release()
+            picam2.start()
+            return None
+
+    def capture(self):
+        annotations = []
+        last_inference = 0
+        last_error = float("-inf")
+        while True:
+            with self.changed:
+                self.changed.wait_for(lambda: any(self.viewers.values()))
+                profiles = [name for name, count in self.viewers.items() if count]
+
+            try:
+                request_obj = self.next_request()
+                if request_obj is None:
+                    annotations = []
+                    continue
+                try:
+                    frame = cv2.cvtColor(request_obj.make_array("main"), cv2.COLOR_RGB2BGR)
+                    metadata = request_obj.get_metadata()
+                finally:
+                    request_obj.release()
+            except Exception:
+                app.logger.exception("Camera capture failed")
+                time.sleep(0.5)
+                continue
+
+            now = time.monotonic()
+            if imx500 is not None:
+                try:
+                    result = detection_boxes(frame, metadata)
+                    if result is not None:
+                        annotations = result
+                        last_inference = now
+                except Exception:
+                    if now - last_error >= 5:
+                        app.logger.exception("Object detection failed")
+                        last_error = now
+
+            if now - last_inference <= 0.3:
+                for x, y, right, bottom, label in annotations:
+                    green = (0, 255, 0)
+                    cv2.rectangle(frame, (x, y), (right, bottom), green, 2)
+                    cv2.putText(frame, label, (x, max(15, y - 10)),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, green, 2)
+
+            encoded = {}
+            for profile in profiles:
+                if profile == "compact":
+                    scaled = cv2.resize(frame, (960, 540), interpolation=cv2.INTER_AREA)
+                    ok, jpeg = cv2.imencode(".jpg", scaled, [cv2.IMWRITE_JPEG_QUALITY, 83])
+                else:
+                    ok, jpeg = cv2.imencode(".jpg", frame)
+                if ok:
+                    image = jpeg.tobytes()
+                    encoded[profile] = (
+                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(image)).encode() + b"\r\n\r\n" + image + b"\r\n"
+                    )
+            with self.changed:
+                self.sequence += 1
+                for profile, part in encoded.items():
+                    self.frames[profile] = (self.sequence, part)
+                self.changed.notify_all()
+
+    def subscribe(self, profile):
+        with self.changed:
+            self.viewers[profile] += 1
+            previous = self.sequence
+            self.changed.notify_all()
+        try:
+            while True:
+                with self.changed:
+                    self.changed.wait_for(
+                        lambda: self.frames.get(profile, (0, None))[0] > previous
+                    )
+                    previous, frame = self.frames[profile]
+                yield frame
+        finally:
+            with self.changed:
+                self.viewers[profile] -= 1
+
+
+camera_stream = CameraStream()
 
 
 @app.route("/video_feed")
 def video_feed():
-    """Route to provide the video stream with object detection."""
+    profile = "compact" if request.args.get("size") == "compact" else "full"
     return Response(
-        generate_frames(), mimetype="multipart/x-mixed-replace; boundary=frame"
+        camera_stream.subscribe(profile),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -373,6 +309,32 @@ def battery_status():
     if reading is None:
         return jsonify({"error": "Battery reading unavailable"}), 503
     return jsonify(reading)
+
+
+@app.get("/coprocessor")
+def coprocessor_status():
+    return jsonify(coprocessor.status())
+
+
+@app.post("/coprocessor/rgb")
+def coprocessor_rgb():
+    data = request.get_json(silent=True)
+    rgb = data.get("rgb") if isinstance(data, dict) else None
+    if (not isinstance(rgb, list) or len(rgb) != 3
+            or any(type(value) is not int or not 0 <= value <= 255 for value in rgb)):
+        return jsonify(error="Expected three RGB values from 0 to 255."), 400
+    if not coprocessor.set_rgb(tuple(rgb)):
+        return jsonify(error="Coprocessor is not ready."), 409
+    return jsonify(accepted=True), 202
+
+
+@app.post("/coprocessor/install")
+def coprocessor_install():
+    data = request.get_json(silent=True)
+    install_id = data.get("install_id") if isinstance(data, dict) else None
+    if not isinstance(install_id, str) or not coprocessor.authorize_install(install_id):
+        return jsonify(error="No firmware installation is waiting for approval."), 409
+    return jsonify(accepted=True), 202
 
 
 @app.route("/move_servo", methods=["POST"])
@@ -396,10 +358,26 @@ def move_servo():
 @app.route("/control_motors", methods=["POST"])
 def control_motors():
     """Handle requests to control the robot motors."""
+    data = request.json
+    with motor_lock:
+        action = data.get("action")
+        momentary = data.get("momentary") is True
+        if action == "release_turn" and momentary:
+            if turn_timer is None:
+                return jsonify(released=False)
+            action = "stop"
+        return jsonify(apply_motor_action(action, momentary))
+
+
+def apply_motor_action(action, momentary=False):
+    """Apply a drive command while holding motor_lock."""
     global left_motor_speed, right_motor_speed
     global movement_state, steering_offset, motor_base_speed
+    global turn_timer
 
-    action = request.json.get("action")
+    if turn_timer is not None:
+        turn_timer.cancel()
+        turn_timer = None
     STEERING_STEP = 0.02
     # Ensure motors stay <= 1.0 when adjusting for steering
     STEERING_LIMIT = MAX_MOTOR_SPEED - hwDef.motorMinFwd
@@ -450,18 +428,27 @@ def control_motors():
     servos.leftMotor(min(left_motor_speed, MAX_MOTOR_SPEED))
     servos.rightMotor(min(right_motor_speed, MAX_MOTOR_SPEED))
 
-    return jsonify(
-        {
-            "left_motor_speed": left_motor_speed,
-            "right_motor_speed": right_motor_speed,
-            "steering_offset": steering_offset,
-            "movement_state": movement_state,
-        }
-    )
+    if momentary and action in ("left", "right") and movement_state == "stop":
+        def finish_turn():
+            with motor_lock:
+                if turn_timer is timer:
+                    apply_motor_action("stop")
+
+        timer = Timer(TURN_PULSE_SECONDS, finish_turn)
+        timer.daemon = True
+        turn_timer = timer
+        timer.start()
+
+    return {
+        "left_motor_speed": left_motor_speed,
+        "right_motor_speed": right_motor_speed,
+        "steering_offset": steering_offset,
+        "movement_state": movement_state,
+    }
 
 
 if __name__ == "__main__":
     # Make sure OpenCV is installed: pip install opencv-python
     # Make sure picamera2 and its dependencies are installed
     # Make sure imx500-all and imx500-tools are installed
-    app.run(host="0.0.0.0", port=5000, threaded=True)
+    app.run(host="::", port=5000, threaded=True)
