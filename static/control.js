@@ -1,6 +1,7 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
+const pinout = byId("pinout");
 
 async function fetchJSON(url, options) {
     const response = await fetch(url, { cache: "no-store", ...options });
@@ -50,9 +51,17 @@ if (stream.dataset.src) {
     stream.src = stream.dataset.src + (matchMedia("(pointer: coarse)").matches ? "?size=compact" : "");
 }
 
-function drive(action, momentary = false) {
-    if (!momentary) stopTurn();
-    return post("/control_motors", momentary ? { action, momentary } : { action }).catch(console.error);
+const driveStatus = byId("drive-status");
+let driveError = "";
+
+async function drive(action) {
+    try {
+        await post("/control_motors", { action });
+        driveError = "";
+    } catch (error) {
+        driveError = error.message;
+        driveStatus.textContent = driveError;
+    }
 }
 
 function tilt(direction, fine = false) {
@@ -60,53 +69,10 @@ function tilt(direction, fine = false) {
 }
 
 const driveButtons = new Map();
-let activeTurn = null;
-let turnRequest = null;
-
-function stepTurn(turn) {
-    if (activeTurn !== turn || turnRequest) return;
-    turnRequest = drive(turn.action, true).finally(() => { turnRequest = null; });
-}
-
-function stopTurn() {
-    if (!activeTurn) return;
-    clearInterval(activeTurn.timer);
-    delete activeTurn.button.dataset.active;
-    activeTurn = null;
-}
-
 for (const button of document.querySelectorAll("[data-drive]")) {
     const action = button.dataset.drive;
     driveButtons.set(action, button);
-    if (action !== "left" && action !== "right") {
-        button.addEventListener("click", () => drive(action));
-        continue;
-    }
-
-    button.addEventListener("pointerdown", event => {
-        if (event.button !== 0 || !event.isPrimary) return;
-        stopTurn();
-        button.setPointerCapture(event.pointerId);
-        const turn = { action, button, pointerId: event.pointerId, started: performance.now() };
-        activeTurn = turn;
-        button.dataset.active = "true";
-        stepTurn(turn);
-        turn.timer = setInterval(() => stepTurn(turn), 120);
-    });
-    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
-        button.addEventListener(type, async event => {
-            if (activeTurn?.pointerId !== event.pointerId) return;
-            const held = performance.now() - activeTurn.started >= 220;
-            stopTurn();
-            if (held || type !== "pointerup") {
-                await turnRequest;
-                if (!activeTurn) drive("release_turn", true);
-            }
-        });
-    }
-    button.addEventListener("click", event => {
-        if (event.detail === 0) drive(action, true);
-    });
+    button.addEventListener("click", () => drive(action));
 }
 
 const tiltButtons = new Map();
@@ -168,9 +134,7 @@ function stopTilt() {
 
 function clearKeys() {
     stopTilt();
-    stopTurn();
-    if ((keysPressed.has("ArrowLeft") || keysPressed.has("ArrowRight")) &&
-        !keysPressed.has("ArrowUp") && !keysPressed.has("ArrowDown")) drive("stop");
+    if ([...keysPressed].some(key => key !== " ")) drive("stop");
     for (const key of keysPressed) delete driveButtons.get(driveKeys.get(key)).dataset.active;
     keysPressed.clear();
 }
@@ -180,8 +144,13 @@ document.addEventListener("visibilitychange", () => {
     if (document.hidden) clearKeys();
 });
 
+byId("open-pinout")?.addEventListener("click", () => {
+    clearKeys();
+    pinout.showModal();
+});
+
 document.addEventListener("keydown", event => {
-    if (event.altKey || event.ctrlKey || event.metaKey ||
+    if (pinout?.open || event.altKey || event.ctrlKey || event.metaKey ||
         event.target.closest?.("input, textarea, select, [contenteditable]")) return;
 
     const key = event.key.toLowerCase();
@@ -204,8 +173,6 @@ document.addEventListener("keyup", event => {
     if (event.key.toLowerCase() === tiltOwner) stopTilt();
     if (!keysPressed.delete(event.key)) return;
     delete driveButtons.get(driveKeys.get(event.key)).dataset.active;
-    if (["ArrowLeft", "ArrowRight"].includes(event.key) &&
-        !keysPressed.has("ArrowUp") && !keysPressed.has("ArrowDown")) drive("stop");
 });
 
 const phaseNames = {
@@ -229,7 +196,61 @@ function toHex(rgb) {
     return "#" + rgb.map(value => value.toString(16).padStart(2, "0")).join("");
 }
 
+const motionLabels = {
+    idle: "Ready", stopped: "Stopped", reached: "Target reached", moving: "Moving",
+    settling: "Settling", position_error: "Stopped outside the position tolerance",
+    left_stall: "Left wheel stalled", right_stall: "Right wheel stalled",
+    left_direction: "Left encoder moved the wrong way",
+    right_direction: "Right encoder moved the wrong way", timeout: "Move timed out"
+};
+
+function displayMotion(state) {
+    const motion = state.motion;
+    const motionMessage = motion?.calibrated
+        ? (motionLabels[motion.state] || motion.state)
+        : (motion ? "Wheel calibration needed" : "Coprocessor unavailable");
+    driveStatus.textContent = driveError || motionMessage;
+    byId("encoder-reading").textContent = motion
+        ? `Left ${motion.left_ticks} ticks · Right ${motion.right_ticks} ticks` : "";
+    const tof = state.tof;
+    const bus = state.tof_bus;
+    const addresses = [...new Set(bus?.scans.flatMap(scan => scan.addresses) ?? [])];
+    let message = "";
+    if (tof?.state === "ranging") {
+        const distances = tof.distances_mm.filter(value => value !== null);
+        const reading = tof.age_ms < 0 || tof.age_ms > 300 ? "Reading stale"
+            : distances.length ? `${Math.min(...distances)} mm nearest · ${distances.length}/16 zones`
+                : "No valid distance";
+        const address = bus?.selected_address ? ` (${bus.selected_address})` : "";
+        message = `ToF${address} · ${reading}`;
+        if (tof.int_edges !== undefined) {
+            message += tof.int_edges ? ` · INT ${tof.int_edges} pulses` : " · Polling";
+        }
+    } else if (tof) {
+        const labels = {
+            no_ack: "No I²C response",
+            bad_id: "Unexpected sensor ID",
+            id_read_error: "I²C ID read failed",
+            init_error: "Sensor initialization failed"
+        };
+        const status = labels[tof.state] || tof.state.replaceAll("_", " ");
+        const scanned = bus?.scans.reduce((sum, scan) => sum + scan.attempted, 0) ?? 0;
+        const details = [];
+        if (addresses.length) details.push(`Found ${addresses.join(", ")}`);
+        else if (scanned) details.push(`${scanned} address probes`);
+        if (tof.device_id) details.push(`ID ${tof.device_id}`);
+        if (tof.revision_id) details.push(`rev ${tof.revision_id}`);
+        if (tof.state === "bad_id" && tof.device_id) details.push("Expected 0xf0 / 0x02");
+        if (tof.io_step) details.push(tof.io_step.replaceAll("_", " "));
+        if (tof.io_error) details.push(`I²C error 0x${tof.io_error.toString(16)}`);
+        if (tof.init_status) details.push(`Driver status ${tof.init_status}`);
+        message = ["ToF", status, ...details].join(" · ");
+    }
+    byId("tof-reading").textContent = message;
+}
+
 function displayCoprocessor(state) {
+    displayMotion(state);
     byId("coprocessor-phase").textContent = phaseNames[state.phase] || "Offline";
     byId("coprocessor-phase").dataset.phase = state.phase;
     if (byId("coprocessor-message").textContent !== state.message) {

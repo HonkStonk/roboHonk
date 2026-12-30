@@ -22,10 +22,13 @@
             <span class="brand-mark"><svg><use href="#icon-robot"/></svg></span>
             <h1>RoboHonk</h1>
         </div>
-        <div class="battery" id="battery" aria-label="Battery">
-            <span class="battery-icon" aria-hidden="true"><span id="battery-level"></span></span>
-            <span id="battery-reading">—</span>
-            <span id="battery-voltage"></span>
+        <div class="masthead-actions">
+            <button type="button" id="open-pinout" aria-haspopup="dialog" aria-controls="pinout">Pinout</button>
+            <div class="battery" id="battery" aria-label="Battery">
+                <span class="battery-icon" aria-hidden="true"><span id="battery-level"></span></span>
+                <span id="battery-reading">—</span>
+                <span id="battery-voltage"></span>
+            </div>
         </div>
     </header>
 
@@ -61,6 +64,8 @@
                     <button class="right" data-drive="right" type="button" aria-label="Right" title="Right (→)"><svg class="turn-right"><use href="#icon-up"/></svg> <span>Right</span></button>
                     <button class="backward" data-drive="backward" type="button" aria-label="Backward" title="Backward (↓)"><svg class="down"><use href="#icon-up"/></svg> <span>Back</span></button>
                 </div>
+                <p id="drive-status" class="detail" role="status"></p>
+                <p id="encoder-reading" class="detail"></p>
             </section>
 
             <section class="panel coprocessor" aria-labelledby="coprocessor-heading">
@@ -70,6 +75,7 @@
                 </div>
                 <div class="coprocessor-body">
                     <p class="device-name">ESP32-S3-Zero</p>
+                    <p id="tof-reading" class="detail"></p>
                     <p id="coprocessor-message" class="detail" role="status">Looking for a USB connection.</p>
                     <div class="firmware-progress" id="firmware-progress" hidden>
                         <progress id="flash-progress" max="100" aria-label="Firmware progress"></progress>
@@ -96,5 +102,18 @@
             </section>
         </div>
     </main>
+
+    <dialog id="pinout" class="pinout panel" aria-labelledby="pinout-heading">
+        <div class="panel-heading">
+            <h2 id="pinout-heading">Robot pinout</h2>
+            <form method="dialog"><button autofocus>Close</button></form>
+        </div>
+        <div class="pinout-diagrams">
+            <img src="{{ url_for('static', filename='pinout.svg') }}" width="560" height="788" loading="lazy"
+                alt="ToF jumpers on the ESP32 left header: GND to GND, 3V3 to 3V3, GPIO1 to SDA, GPIO2 to SCL, and optional GPIO3 to INT. Leave RST open. Pi USB-A connects to ESP32 USB-C. Pi CSI connects to the AI Camera. Pi pin 3 GPIO2 SDA and pin 5 GPIO3 SCL share I²C between the PCA9685 and ADS1115. PCA9685 channel 4 drives the 5 V camera tilt servo. ADS1115 A0 reads the battery through a voltage divider.">
+            <img src="{{ url_for('static', filename='encoder-pinout.svg') }}" width="560" height="903" loading="lazy"
+                alt="Each motor harness, viewed as in the photo with the board facing you and cable down, has white motor, blue encoder power, green phase B, yellow phase A, black encoder ground, and red motor wires from left to right. White and red go to that motor's driver outputs. Both encoders share ESP32 3V3 on blue and GND on black. Left wheel yellow A goes to GPIO7 and green B to GPIO8. Right wheel yellow A goes to GPIO9 and green B to GPIO10. With ESP32 components facing you and USB-C up, GPIO7 through GPIO10 are the bottom four pins on the right header, counted from the bottom. Check for 3.3 V logic before attaching A and B. RC PWM on the ESP32 left header uses GPIO5 for the left driver and GPIO4 for the right driver. Share signal ground and keep driver power.">
+        </div>
+    </dialog>
 </body>
 </html>

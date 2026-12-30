@@ -8,6 +8,8 @@
 #include "esp_check.h"
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
+#include "motion.h"
+#include "tof.h"
 
 #define LED_GPIO 21
 #define RMT_HZ 10000000
@@ -37,7 +39,7 @@ static esp_err_t set_led(unsigned r, unsigned g, unsigned b)
 static void handle_command(const char *line)
 {
     char id[17], extra;
-    char response[96];
+    char response[256];
     unsigned r, g, b;
     int length;
 
@@ -52,13 +54,20 @@ static void handle_command(const char *line)
             length = snprintf(response, sizeof(response), "ERROR %s led\n", id);
         }
     } else {
-        return;
+        length = motion_command(line, response, sizeof(response));
+        if (!length) {
+            length = tof_command(line, response, sizeof(response));
+        }
+        if (!length) {
+            return;
+        }
     }
     usb_serial_jtag_write_bytes(response, length, pdMS_TO_TICKS(100));
 }
 
 void app_main(void)
 {
+    motion_init();
     const rmt_tx_channel_config_t channel = {
         .gpio_num = LED_GPIO,
         .clk_src = RMT_CLK_SRC_DEFAULT,
@@ -76,11 +85,12 @@ void app_main(void)
     ESP_ERROR_CHECK(rmt_enable(led_channel));
     ESP_ERROR_CHECK(set_led(0, 0, 0));
 
-    const usb_serial_jtag_driver_config_t usb = {
+    usb_serial_jtag_driver_config_t usb = {
         .tx_buffer_size = 512,
         .rx_buffer_size = 512,
     };
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
+    tof_init();
 
     uint8_t incoming[64];
     char line[64];

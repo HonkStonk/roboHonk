@@ -1,6 +1,7 @@
 """Discover and provision one USB-attached RoboHonk coprocessor."""
 import argparse
 from collections import deque
+from concurrent.futures import Future
 import fcntl
 import hashlib
 import logging
@@ -32,8 +33,11 @@ LOG = logging.getLogger(__name__)
 
 def firmware_version():
     digest = hashlib.sha256()
-    for name in ("VERSION", "CMakeLists.txt", "sdkconfig.defaults", "main/CMakeLists.txt", "main/main.c"):
-        digest.update(name.encode() + b"\0" + (FIRMWARE / name).read_bytes())
+    sources = [FIRMWARE / name for name in ("VERSION", "CMakeLists.txt", "sdkconfig.defaults")]
+    sources.extend(path for path in (FIRMWARE / "main").iterdir() if path.is_file())
+    for path in sorted(sources):
+        name = path.relative_to(FIRMWARE).as_posix()
+        digest.update(name.encode() + b"\0" + path.read_bytes())
     return digest.hexdigest()[:16]
 
 
@@ -122,20 +126,60 @@ def open_link(port):
     return link
 
 
-def exchange(link, command, rgb=None):
+class CommandRejected(RuntimeError):
+    """The firmware received the request and rejected it."""
+
+
+def exchange(link, command, values=()):
     request_id = secrets.token_hex(4)
-    arguments = "" if rgb is None else " " + " ".join(map(str, rgb))
+    arguments = "".join(f" {value}" for value in values)
     link.write(f"\n{command} {request_id}{arguments}\n".encode("ascii"))
     deadline = time.monotonic() + 0.6
     buffer = bytearray()
     while time.monotonic() < deadline:
-        buffer.extend(link.read_until(size=128))
+        buffer.extend(link.read_until(size=256))
         if not buffer.endswith(b"\n"):
-            if len(buffer) > 128:
+            if len(buffer) >= 256:
                 buffer.clear()
             continue
         words = buffer.decode("ascii", errors="replace").split()
         buffer.clear()
+        if len(words) == 3 and words[:2] == ["ERROR", request_id]:
+            raise CommandRejected(words[2])
+        if command == "MOTION" and len(words) == 10 and words[:2] == [command, request_id]:
+            left, right, left_invalid, right_invalid, gpio4, gpio5, mapped = map(int, words[2:9])
+            return dict(left_ticks=left, right_ticks=right, left_invalid=left_invalid,
+                        right_invalid=right_invalid, gpio4_us=gpio4, gpio5_us=gpio5,
+                        calibrated=bool(mapped), state=words[9])
+        if command == "TOF" and len(words) in (21, 27, 28) and words[:2] == [command, request_id]:
+            tof = dict(state=words[2], frames=int(words[3]), age_ms=int(words[4]),
+                       distances_mm=[int(value) if value != "-1" else None for value in words[5:21]])
+            if len(words) >= 27:
+                device, revision, io_error, init_status, int_level, int_edges = map(int, words[21:27])
+                tof.update(device_id=f"0x{device:02x}" if device >= 0 else None,
+                           revision_id=f"0x{revision:02x}" if revision >= 0 else None,
+                           io_error=io_error, init_status=init_status,
+                           int_level=int_level if int_level >= 0 else None, int_edges=int_edges)
+                if len(words) == 28 and words[27] != "-":
+                    tof["io_step"] = words[27]
+            return tof
+        if command == "I2C" and len(words) == 16 and words[:2] == [command, request_id]:
+            count, external_high, address, sda = map(int, words[2:6])
+            scans = []
+            for index in range(2):
+                start = 6 + 5 * index
+                attempted, errors, unstable, idle = map(int, words[start:start + 4])
+                bitmap = int.from_bytes(bytes.fromhex(words[start + 4]), "little")
+                scans.append(dict(sda=1 + index, scl=2 - index, attempted=attempted,
+                                  errors=errors, unstable=unstable,
+                                  idle_high=[pin for pin in (1, 2) if idle & (1 << (pin - 1))],
+                                  addresses=[f"0x{addr:02x}" for addr in range(0x08, 0x78)
+                                             if bitmap & (1 << addr)]))
+            return dict(scans=scans, count=count, selected_address=f"0x{address:02x}" if address else None,
+                        selected_sda=sda or None,
+                        external_high=[pin for pin in (1, 2) if external_high & (1 << (pin - 1))])
+        if words == ["ACCEPTED", request_id]:
+            return None
         if command == "HELLO":
             if (len(words) == 6 and words[0] == "ROBOHONK" and words[2] == request_id
                     and re.fullmatch(r"[a-f0-9]{16}", words[1])):
@@ -143,9 +187,7 @@ def exchange(link, command, rgb=None):
                 version = words[1]
             else:
                 continue
-        elif words[:2] == ["ERROR", request_id]:
-            raise RuntimeError("The ESP32 could not apply the RGB color.")
-        elif len(words) == 5 and words[:2] == ["OK", request_id]:
+        elif command == "RGB" and len(words) == 5 and words[:2] == ["OK", request_id]:
             color = words[2:]
             version = None
         else:
@@ -157,10 +199,12 @@ def exchange(link, command, rgb=None):
 
 
 class Coprocessor:
-    def __init__(self):
+    def __init__(self, motor_map=None):
+        self.motor_map = motor_map
+        self.pending_command = None
         self.version = firmware_version()
         self.lock = Lock()
-        self.rgb_pending_event = Event()
+        self.pending_event = Event()
         self.pending_rgb = None
         self.approved = False
         self._set_state("offline", "Connect the ESP32-S3-Zero by USB.")
@@ -172,7 +216,10 @@ class Coprocessor:
                           "latest_firmware": self.version, **details}
             if phase != "ready":
                 self.pending_rgb = None
-                self.rgb_pending_event.clear()
+                if self.pending_command is not None:
+                    self.pending_command[0].set_exception(OSError("Coprocessor disconnected."))
+                    self.pending_command = None
+                self.pending_event.clear()
             self.approved = False
 
     def status(self):
@@ -184,8 +231,27 @@ class Coprocessor:
             if self.state["phase"] != "ready":
                 return False
             self.pending_rgb = rgb
-            self.rgb_pending_event.set()
+            self.pending_event.set()
             return True
+
+    def command(self, name, *values):
+        with self.lock:
+            if self.state["phase"] != "ready":
+                raise OSError("Coprocessor is not ready.")
+            if self.pending_command is not None:
+                if name != "STOP":
+                    raise CommandRejected("busy")
+                self.pending_command[0].set_exception(CommandRejected("stopped"))
+            future = Future()
+            self.pending_command = (future, name, values)
+            self.pending_event.set()
+        try:
+            return future.result(timeout=1.5)
+        except TimeoutError:
+            with self.lock:
+                if self.pending_command is not None and self.pending_command[0] is future:
+                    self.pending_command = None
+            raise
 
     def authorize_install(self, install_id):
         with self.lock:
@@ -293,23 +359,60 @@ class Coprocessor:
 
         connection, rgb = self._connect(key)
         with connection as link:
+            if self.motor_map is not None:
+                # A service restart can reconnect to firmware still in its neutral cooldown.
+                exchange(link, "STOP")
+                time.sleep(0.36)
+                exchange(link, "MAP", self.motor_map)
             self._set_state("ready", "Firmware up to date.", firmware=self.version,
                             firmware_name=f"RoboHonk Coprocessor v{(FIRMWARE / 'VERSION').read_text().strip()}",
                             device=port.serial_number or port.location, rgb=rgb)
             heartbeat = time.monotonic() + 2
+            next_motion_sample = next_tof_sample = next_i2c_sample = 0
             while key in candidates():
                 with self.lock:
-                    target = self.pending_rgb
-                    self.pending_rgb = None
-                    self.rgb_pending_event.clear()
+                    command = self.pending_command
+                    self.pending_command = None
+                    target = self.pending_rgb if command is None else None
+                    if command is None:
+                        self.pending_rgb = None
+                        self.pending_event.clear()
+                if command is not None:
+                    future, name, values = command
+                    try:
+                        future.set_result(exchange(link, name, values))
+                    except CommandRejected as error:
+                        future.set_exception(error)
+                    except (OSError, ValueError) as error:
+                        future.set_exception(OSError(f"USB command {name} failed: {error}"))
+                        raise RuntimeError(f"USB command {name} failed: {error}") from error
+                    continue
                 if target is not None:
                     _, rgb = exchange(link, "RGB", target)
                 elif time.monotonic() >= heartbeat:
                     version, rgb = exchange(link, "HELLO")
                     if version != self.version:
                         raise RuntimeError("The coprocessor firmware changed. Reconnect it to check again.")
+                elif time.monotonic() >= next_motion_sample:
+                    motion = exchange(link, "MOTION")
+                    with self.lock:
+                        self.state["motion"] = motion
+                    next_motion_sample = time.monotonic() + 0.20
+                    continue
+                elif time.monotonic() >= next_tof_sample:
+                    tof = exchange(link, "TOF")
+                    with self.lock:
+                        self.state["tof"] = tof
+                    next_tof_sample = time.monotonic() + 0.50
+                    continue
+                elif time.monotonic() >= next_i2c_sample:
+                    scan = exchange(link, "I2C")
+                    with self.lock:
+                        self.state["tof_bus"] = scan
+                    next_i2c_sample = time.monotonic() + 1
+                    continue
                 else:
-                    self.rgb_pending_event.wait(0.5)
+                    self.pending_event.wait(0.05)
                     continue
                 with self.lock:
                     self.state["rgb"] = rgb

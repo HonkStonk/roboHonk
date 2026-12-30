@@ -1,5 +1,5 @@
 from concurrent.futures import CancelledError
-from threading import Condition, Lock, Thread, Timer
+from threading import Condition, Lock, Thread
 
 from flask import Flask, Response, render_template, jsonify, request
 from picamera2 import Picamera2
@@ -16,13 +16,13 @@ from PIL import (
     Image,
 )  # Still useful for initial frame handling, although we'll use OpenCV drawing
 import hwDef
-from coprocessor import Coprocessor
+from coprocessor import CommandRejected, Coprocessor
 from packSensor import packSensor
 from servoController import ServoController
 import time  # Often useful for timing or delays if needed
 
 app = Flask(__name__)
-coprocessor = Coprocessor()
+coprocessor = Coprocessor(hwDef.motorMapping)
 
 # --- Object Detection Setup ---
 # Define the path to the pre-compiled IMX500 MobileNet SSD model
@@ -96,24 +96,17 @@ picam2.start()
 bat = packSensor()
 servos = ServoController()
 
-# Initialize motors to stop
-left_motor_speed = hwDef.motorStop
-right_motor_speed = hwDef.motorStop
-servos.leftMotor(left_motor_speed)
-servos.rightMotor(right_motor_speed)
-
 # Camera position state
-camera_position = 0.5  # Start in middle position (0.0 = down, 1.0 = up)
+camera_position = 0.5
 camera_position_lock = Lock()
 servos.camServo(camera_position)
 
-motor_base_speed = hwDef.motorMinFwd
-steering_offset = 0.0
-movement_state = "stop"
-MAX_MOTOR_SPEED = 1.0
-TURN_PULSE_SECONDS = 0.22
-motor_lock = Lock()
-turn_timer = None
+DRIVE_STEPS = {
+    "forward": (40, 40),
+    "backward": (-40, -40),
+    "left": (-24, 24),
+    "right": (24, -24),
+}
 
 BATTERY_SAMPLE_INTERVAL = 1.0
 BATTERY_FILTER_ALPHA = 0.3
@@ -355,96 +348,34 @@ def move_servo():
         return jsonify({"camera_position": camera_position})
 
 
-@app.route("/control_motors", methods=["POST"])
+@app.post("/control_motors")
 def control_motors():
-    """Handle requests to control the robot motors."""
-    data = request.json
-    with motor_lock:
-        action = data.get("action")
-        momentary = data.get("momentary") is True
-        if action == "release_turn" and momentary:
-            if turn_timer is None:
-                return jsonify(released=False)
-            action = "stop"
-        return jsonify(apply_motor_action(action, momentary))
-
-
-def apply_motor_action(action, momentary=False):
-    """Apply a drive command while holding motor_lock."""
-    global left_motor_speed, right_motor_speed
-    global movement_state, steering_offset, motor_base_speed
-    global turn_timer
-
-    if turn_timer is not None:
-        turn_timer.cancel()
-        turn_timer = None
-    STEERING_STEP = 0.02
-    # Ensure motors stay <= 1.0 when adjusting for steering
-    STEERING_LIMIT = MAX_MOTOR_SPEED - hwDef.motorMinFwd
-
-    if action == "forward":
-        movement_state = "forward"
-        steering_offset = 0.0  # negative = left, positive = right
-        motor_base_speed = hwDef.motorMinFwd
-
-    elif action == "backward":
-        movement_state = "backward"
-        steering_offset = 0.0
-        left_motor_speed = hwDef.motorMinBack
-        right_motor_speed = hwDef.motorMinBack
-
-    elif action == "stop":
-        movement_state = "stop"
-        steering_offset = 0.0
-        left_motor_speed = hwDef.motorStop
-        right_motor_speed = hwDef.motorStop
-
-    elif action == "left":
-        if movement_state == "forward":
-            steering_offset = max(steering_offset - STEERING_STEP, -STEERING_LIMIT)
-        # In-place turning when stopped
-        elif movement_state == "stop":
-            left_motor_speed = hwDef.motorMinBack
-            right_motor_speed = hwDef.motorMinFwd
-
-    elif action == "right":
-        if movement_state == "forward":
-            steering_offset = min(steering_offset + STEERING_STEP, STEERING_LIMIT)
-        # In-place turning when stopped
-        elif movement_state == "stop":
-            left_motor_speed = hwDef.motorMinFwd
-            right_motor_speed = hwDef.motorMinBack
-
-    # Apply differential drive when moving forward
-    if movement_state == "forward":
-        left_motor_speed = max(
-            hwDef.motorMinFwd, min(MAX_MOTOR_SPEED, motor_base_speed + steering_offset)
-        )
-        right_motor_speed = max(
-            hwDef.motorMinFwd, min(MAX_MOTOR_SPEED, motor_base_speed - steering_offset)
-        )
-
-    # Update motors - ensure speeds are within acceptable range for your servo controller
-    servos.leftMotor(min(left_motor_speed, MAX_MOTOR_SPEED))
-    servos.rightMotor(min(right_motor_speed, MAX_MOTOR_SPEED))
-
-    if momentary and action in ("left", "right") and movement_state == "stop":
-        def finish_turn():
-            with motor_lock:
-                if turn_timer is timer:
-                    apply_motor_action("stop")
-
-        timer = Timer(TURN_PULSE_SECONDS, finish_turn)
-        timer.daemon = True
-        turn_timer = timer
-        timer.start()
-
-    return {
-        "left_motor_speed": left_motor_speed,
-        "right_motor_speed": right_motor_speed,
-        "steering_offset": steering_offset,
-        "movement_state": movement_state,
-    }
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="Expected a drive command."), 400
+    action = data.get("action")
+    try:
+        if action in ("stop", "release_turn"):
+            coprocessor.command("STOP")
+        elif action == "ticks":
+            targets = (data.get("left"), data.get("right"))
+            if any(type(value) is not int or abs(value) > 100 for value in targets) or not any(targets):
+                return jsonify(error="Send two signed wheel targets from -100 to 100 ticks."), 400
+            coprocessor.command("MOVE", *targets)
+        elif isinstance(action, str) and action in DRIVE_STEPS:
+            coprocessor.command("MOVE", *DRIVE_STEPS[action])
+        else:
+            return jsonify(error="Unknown drive command."), 400
+    except CommandRejected as error:
+        messages = {
+            "busy": "Wait for the current move and neutral pause to finish.",
+            "uncalibrated": "Wheel directions and motor pins need calibration.",
+            "stopped": "Drive command cancelled.",
+        }
+        return jsonify(error=messages.get(str(error), str(error))), 409
+    except OSError as error:
+        return jsonify(error=str(error)), 503
+    return jsonify(accepted=True), 202
 
 
 if __name__ == "__main__":

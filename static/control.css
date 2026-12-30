@@ -18,7 +18,8 @@ svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-wi
 h1, h2, h3, p { margin: 0; }
 
 .masthead, .dashboard { max-width: 1536px; margin-inline: auto; }
-.masthead { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: 1.25rem clamp(1rem, 3vw, 2.5rem); }
+.masthead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: 1.25rem clamp(1rem, 3vw, 2.5rem); }
+.masthead-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .brand { display: flex; align-items: center; gap: .65rem; }
 .brand-mark { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: .75rem; background: var(--accent); color: #14251a; font-size: 1.2rem; }
 h1 { font-size: clamp(1.35rem, 3vw, 1.8rem); letter-spacing: -.055em; }
@@ -100,3 +101,21 @@ button:disabled, input:disabled { cursor: default; }
 #flash-percent { min-width: 3ch; text-align: right; color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
 
 .dpad :is([data-drive="left"], [data-drive="right"]) { touch-action: none; user-select: none; -webkit-touch-callout: none; }
+
+.pinout { width: min(36rem, calc(100% - 1rem)); max-width: none; max-height: calc(100% - 1rem); padding: 0; overflow: auto; color: inherit; }
+.pinout::backdrop { background: rgb(7 11 8 / 78%); }
+.pinout .panel-heading { position: sticky; top: 0; background: var(--panel); border-bottom: 1px solid var(--border); }
+.pinout img { display: block; width: 100%; height: auto; }
+
+@media (hover: hover) and (pointer: fine) {
+    .pinout[open] {
+        display: flex;
+        flex-direction: column;
+        width: min(60rem, calc(100% - 1rem));
+        max-height: 92dvh;
+    }
+
+    .pinout .panel-heading { flex-shrink: 0; }
+    .pinout-diagrams { display: flex; min-height: 0; }
+    .pinout-diagrams img { width: 50%; min-width: 0; object-fit: contain; object-position: center top; }
+}

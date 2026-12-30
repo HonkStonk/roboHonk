@@ -1,0 +1,20 @@
+dependencies:
+  idf:
+    source:
+      type: idf
+    version: 5.5.2
+  rjrp44/vl53l5cx:
+    component_hash: 6dbc68bb35a424f6f5392834ddab94ad5fac121a0e3f90dde4d2bdff22699b46
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.4'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 4.0.0
+direct_dependencies:
+- rjrp44/vl53l5cx
+manifest_hash: 60fdeb5f2ed8ef8a442166861001675c9c466ca3d3ee476195924a64711821f7
+target: esp32s3
+version: 2.0.0

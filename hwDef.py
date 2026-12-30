@@ -26,3 +26,6 @@ batDivRatio = (r_high + r_low) / r_low
 batInputPin = 0  # = P0
 batCellFull = 4.2
 batCellEmpty = 2.7
+
+# ESP32 motion calibration: left GPIO, left/right PWM sign, left/right encoder sign.
+motorMapping = (5, 1, 1, 1, -1)

@@ -1,5 +1,5 @@
-idf_component_register(SRCS "main.c"
-                       REQUIRES esp_driver_rmt esp_driver_usb_serial_jtag)
+idf_component_register(SRCS "main.c" "motion.c" "tof.c"
+                       REQUIRES esp_driver_rmt esp_driver_usb_serial_jtag esp_driver_gpio esp_driver_ledc esp_driver_i2c esp_timer)
 if(NOT DEFINED ROBOHONK_VERSION)
     message(FATAL_ERROR "Build with python coprocessor.py --build")
 endif()

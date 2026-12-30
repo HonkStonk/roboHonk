@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="788" viewBox="0 0 560 788" role="img" aria-labelledby="title description">
+  <title id="title">RoboHonk wiring</title>
+  <desc id="description">Planned VL53L5CX jumpers and the Raspberry Pi 5's current camera, PWM, battery and USB connections.</desc>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #eef4ed; font-size: 19px; }
+    .heading { font-size: 23px; font-weight: 720; }
+    .label { font-weight: 650; }
+    .small { font-size: 17px; }
+    .muted { fill: #b7c9bd; }
+    .code { font-family: ui-monospace, monospace; font-weight: 650; }
+    .panel { fill: #151d19; stroke: #34443b; }
+    .board { fill: #202d25; stroke: #455b4d; }
+    .wire { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+    .power { stroke: #ffce76; }
+    .ground { stroke: #afc3b9; }
+    .i2c { stroke: #9ff0b2; }
+    .usb { stroke: #95cdff; }
+    .signal { stroke: #d3baff; }
+    .optional { stroke-dasharray: 6 6; }
+    .dot { stroke-width: 2; fill: #151d19; }
+    .green { fill: #9ff0b2; }
+    .blue { fill: #95cdff; }
+    .purple { fill: #d3baff; }
+  </style>
+
+  <rect width="560" height="788" fill="#101612"/>
+  <rect class="panel" x="14" y="12" width="532" height="374" rx="14"/>
+  <rect class="panel" x="14" y="400" width="532" height="374" rx="14"/>
+
+  <text class="heading" x="32" y="47">ToF jumpers · ESP32</text>
+  <text class="muted small" x="32" y="72">ESP32 shown component side up, USB-C at top.</text>
+  <text class="label" x="32" y="118">VL53L5CX</text>
+  <text class="label" x="348" y="93">ESP32-S3-Zero</text>
+
+  <rect class="board" x="32" y="140" width="150" height="231" rx="10"/>
+  <rect class="board" x="348" y="140" width="163" height="206" rx="10"/>
+  <rect x="409" y="124" width="48" height="29" rx="5" fill="#263e4d" stroke="#95cdff"/>
+  <path class="wire usb" d="M433 124V109H529V458H326"/>
+  <text class="small blue" x="465" y="133">USB-C</text>
+
+  <path class="wire ground" d="M182 173H348"/>
+  <path class="wire power" d="M182 208H348"/>
+  <path class="wire i2c" d="M182 243H348 M182 278H348"/>
+  <path class="wire signal optional" d="M182 321H348"/>
+  <rect x="238" y="308" width="54" height="26" rx="4" fill="#151d19"/>
+  <text x="265" y="326" text-anchor="middle" class="small purple">opt.</text>
+
+  <g class="dot">
+    <circle class="ground" cx="182" cy="173" r="4"/><circle class="ground" cx="348" cy="173" r="4"/>
+    <circle class="power" cx="182" cy="208" r="4"/><circle class="power" cx="348" cy="208" r="4"/>
+    <circle class="i2c" cx="182" cy="243" r="4"/><circle class="i2c" cx="348" cy="243" r="4"/>
+    <circle class="i2c" cx="182" cy="278" r="4"/><circle class="i2c" cx="348" cy="278" r="4"/>
+    <circle class="signal" cx="182" cy="321" r="4"/><circle class="signal" cx="348" cy="321" r="4"/>
+    <circle cx="348" cy="151" r="3" stroke="#6c8475"/>
+  </g>
+  <g class="code">
+    <text x="48" y="179">GND</text><text x="365" y="179">GND</text>
+    <text x="48" y="214">3V3</text><text x="365" y="214">3V3</text>
+    <text x="48" y="249">SDA</text><text x="365" y="249">GPIO1</text>
+    <text x="48" y="284">SCL</text><text x="365" y="284">GPIO2</text>
+    <text x="48" y="327">INT</text><text x="365" y="327">GPIO3</text>
+    <text x="48" y="356">RST</text>
+  </g>
+  <text class="muted small" x="97" y="355">Open</text>
+  <text class="muted small" x="348" y="371">Left header</text>
+
+  <text class="heading" x="32" y="432">Raspberry Pi 5 · current</text>
+  <rect class="board" x="32" y="445" width="294" height="97" rx="10"/>
+  <text class="label small blue" x="309" y="464" text-anchor="end">USB-A</text>
+  <text class="small blue" x="423" y="449" text-anchor="middle">USB data + power</text>
+  <text class="small" x="309" y="501" text-anchor="end">CSI ribbon</text>
+  <path class="wire ground" d="M326 495H394"/>
+  <rect class="board" x="394" y="477" width="130" height="65" rx="10"/>
+  <text class="label" x="459" y="502" text-anchor="middle">AI Camera</text>
+  <text class="small muted" x="459" y="524" text-anchor="middle">On tilt arm</text>
+  <text class="code" x="46" y="487">Pin 3</text><text class="green small" x="115" y="487">GPIO2 · SDA</text>
+  <text class="code" x="46" y="520">Pin 5</text><text class="green small" x="115" y="520">GPIO3 · SCL</text>
+  <path class="wire i2c" d="M180 542V564H424V596 M180 564H160V596"/>
+  <text class="small green" x="275" y="589" text-anchor="middle">Shared I²C</text>
+
+  <rect class="board" x="32" y="596" width="257" height="132" rx="10"/>
+  <text class="label" x="46" y="624">PCA9685 · RC PWM</text>
+  <text class="code small" x="46" y="655">CH 4</text><text x="111" y="655">Camera tilt · 5 V</text>
+  <text class="code small" x="46" y="683">CH 5</text><text x="111" y="683">Unused</text>
+  <text class="code small" x="46" y="711">CH 6</text><text x="111" y="711">Unused</text>
+
+  <rect class="board" x="324" y="596" width="200" height="132" rx="10"/>
+  <text class="label" x="338" y="624">ADS1115 · ADC</text>
+  <text class="code small" x="338" y="655">A0</text><text x="374" y="655">Battery voltage</text>
+  <text class="small muted" x="338" y="684">Via voltage divider</text>
+
+  <text class="small muted" x="32" y="755">Mount the ToF next to the AI Camera on the tilt arm.</text>
+</svg>

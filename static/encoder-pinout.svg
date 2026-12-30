@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="903" viewBox="0 0 560 903" role="img" aria-labelledby="title description">
+  <title id="title">RoboHonk wheel wiring</title>
+  <desc id="description">Six-wire motor plug, encoder wiring, planned RC PWM outputs, and ESP32-S3-Zero header positions.</desc>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #eef4ed; font-size: 19px; }
+    .heading { font-size: 23px; font-weight: 720; }
+    .small { font-size: 17px; }
+    .code { font-family: ui-monospace, monospace; font-weight: 650; }
+    .muted { fill: #b7c9bd; }
+    .panel { fill: #151d19; stroke: #34443b; }
+    .board { fill: #202d25; stroke: #455b4d; }
+    .wire { fill: none; stroke-width: 4; stroke-linecap: round; }
+    .white { stroke: #eef4ed; }
+    .blue { stroke: #76b7ff; }
+    .green { stroke: #80df91; }
+    .yellow { stroke: #ffe26d; }
+    .black { stroke: #0a0c0b; }
+    .outline { stroke: #a4b6a9; stroke-width: 7; }
+    .red { stroke: #ff8283; }
+    .pwm { stroke: #d3baff; }
+    .pwm-label { fill: #d3baff; }
+    .unused { fill: #151d19; stroke: #6c8475; }
+  </style>
+
+  <rect width="560" height="903" fill="#101612"/>
+  <rect class="panel" x="14" y="12" width="532" height="184" rx="14"/>
+  <rect class="panel" x="14" y="210" width="532" height="281" rx="14"/>
+  <rect class="panel" x="14" y="505" width="532" height="123" rx="14"/>
+  <rect class="panel" x="14" y="642" width="532" height="247" rx="14"/>
+
+  <text class="heading" x="32" y="47">Wheel encoder · motor plug</text>
+  <text class="small muted" x="32" y="73">Encoder board facing you, cable pointing down.</text>
+  <rect class="board" x="32" y="91" width="496" height="35" rx="7"/>
+  <path class="wire white" d="M66 109v26"/>
+  <path class="wire blue" d="M151 109v26"/>
+  <path class="wire green" d="M236 109v26"/>
+  <path class="wire yellow" d="M321 109v26"/>
+  <path class="wire outline" d="M406 109v26"/>
+  <path class="wire black" d="M406 109v26"/>
+  <path class="wire red" d="M491 109v26"/>
+  <g class="small" text-anchor="middle">
+    <text x="66" y="157">White</text><text x="151" y="157">Blue</text>
+    <text x="236" y="157">Green</text><text x="321" y="157">Yellow</text>
+    <text x="406" y="157">Black</text><text x="491" y="157">Red</text>
+  </g>
+  <text class="small muted" x="32" y="181">White and red go to that wheel’s motor driver outputs.</text>
+
+  <text class="heading" x="32" y="245">Encoder wiring · ESP32-S3-Zero</text>
+  <text class="small muted" x="68" y="278">Encoder wire</text>
+  <text class="small muted" x="302" y="278">Left wheel</text>
+  <text class="small muted" x="425" y="278">Right wheel</text>
+  <rect class="board" x="32" y="289" width="496" height="149" rx="9"/>
+  <path d="M32 327H528 M32 364H528 M32 401H528 M285 289V438" stroke="#455b4d"/>
+  <path class="wire blue" d="M45 309h13"/>
+  <path class="wire outline" d="M45 346h13"/>
+  <path class="wire black" d="M45 346h13"/>
+  <path class="wire yellow" d="M45 382h13"/>
+  <path class="wire green" d="M45 419h13"/>
+  <text x="68" y="315">Blue · power</text>
+  <text x="68" y="352">Black · ground</text>
+  <text x="68" y="388">Yellow · phase A</text>
+  <text x="68" y="425">Green · phase B</text>
+  <g class="code">
+    <text x="302" y="315">3V3</text><text x="425" y="315">3V3</text>
+    <text x="302" y="352">GND</text><text x="425" y="352">GND</text>
+    <text x="302" y="388">GPIO7</text><text x="425" y="388">GPIO9</text>
+    <text x="302" y="425">GPIO8</text><text x="425" y="425">GPIO10</text>
+  </g>
+  <text class="small muted" x="32" y="459">Both encoders share 3V3 and GND with the ToF.</text>
+  <text class="small muted" x="32" y="480">Check for 3.3 V logic before attaching A and B.</text>
+
+  <text class="heading" x="32" y="538">Motor RC PWM · ESP32</text>
+  <text x="32" y="566">Left driver RC input</text>
+  <text class="code small pwm-label" x="233" y="566">GPIO5</text>
+  <text class="small muted" x="336" y="566">Left encoder verified</text>
+  <text x="32" y="592">Right driver RC input</text>
+  <text class="code small pwm-label" x="233" y="592">GPIO4</text>
+  <text class="small muted" x="336" y="592">Right encoder verified</text>
+  <text class="small muted" x="32" y="616">Share signal GND with the ESP32. Keep driver power.</text>
+
+  <g transform="translate(0 137)">
+    <text class="heading" x="32" y="538">ESP32 header positions</text>
+    <text class="small muted" x="32" y="563">Component side facing you, USB-C at top.</text>
+    <rect class="board" x="211" y="580" width="138" height="161" rx="11"/>
+    <rect x="256" y="572" width="48" height="27" rx="5" fill="#263e4d" stroke="#95cdff"/>
+    <text class="small" x="280" y="591" text-anchor="middle">USB-C</text>
+    <g class="unused">
+      <circle cx="211" cy="590" r="3"/><circle cx="349" cy="590" r="3"/>
+      <circle cx="349" cy="608" r="3"/><circle cx="349" cy="626" r="3"/>
+      <circle cx="211" cy="644" r="3"/><circle cx="349" cy="644" r="3"/>
+      <circle cx="211" cy="662" r="3"/><circle cx="349" cy="662" r="3"/>
+      <circle cx="211" cy="680" r="3"/><circle cx="211" cy="734" r="3"/>
+    </g>
+    <path class="wire outline" d="M178 608h33"/>
+    <path class="wire black" d="M178 608h33"/>
+    <path class="wire blue" d="M178 626h33"/>
+    <path class="wire pwm" d="M178 698h33 M178 716h33"/>
+    <path class="wire green" d="M349 680h30 M349 716h30"/>
+    <path class="wire yellow" d="M349 698h30 M349 734h30"/>
+    <g class="code small">
+      <text x="125" y="614">GND</text><text x="125" y="632">3V3</text>
+      <text class="pwm-label" x="106" y="704">GPIO4</text>
+      <text class="pwm-label" x="106" y="722">GPIO5</text>
+      <text x="389" y="686">GPIO10</text><text x="389" y="704">GPIO9</text>
+      <text x="389" y="722">GPIO8</text><text x="389" y="740">GPIO7</text>
+    </g>
+  </g>
+</svg>
