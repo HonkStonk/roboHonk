@@ -154,7 +154,7 @@ def exchange(link, command, values=()):
             return dict(left_ticks=left, right_ticks=right, left_invalid=left_invalid,
                         right_invalid=right_invalid, gpio4_us=gpio4, gpio5_us=gpio5,
                         calibrated=bool(mapped), state=words[9])
-        if command == "TOF" and len(words) in (21, 27, 28) and words[:2] == [command, request_id]:
+        if command == "TOF" and len(words) in (21, 27, 28, 30) and words[:2] == [command, request_id]:
             tof = dict(state=words[2], frames=int(words[3]), age_ms=int(words[4]),
                        distances_mm=[int(value) if value != "-1" else None for value in words[5:21]])
             if len(words) >= 27:
@@ -163,8 +163,10 @@ def exchange(link, command, values=()):
                            revision_id=f"0x{revision:02x}" if revision >= 0 else None,
                            io_error=io_error, init_status=init_status,
                            int_level=int_level if int_level >= 0 else None, int_edges=int_edges)
-                if len(words) == 28 and words[27] != "-":
+                if len(words) >= 28 and words[27] != "-":
                     tof["io_step"] = words[27]
+                if len(words) == 30:
+                    tof["bus_khz"], tof["target_fps"] = map(int, words[28:30])
             return tof
         if command == "I2C" and len(words) == 16 and words[:2] == [command, request_id]:
             count, external_high, address, sda = map(int, words[2:6])

@@ -64,9 +64,10 @@ picam2 = Picamera2()
 
 # Limit capture work and MJPEG bandwidth on the fanless Pi.
 CAMERA_FRAME_RATE = 24
+CAMERA_STREAM_SIZES = {"full": (1280, 720), "compact": (960, 540)}
 FULL_JPEG_QUALITY = 85
 config = picam2.create_preview_configuration(
-    main={"size": (1280, 720)},
+    main={"size": CAMERA_STREAM_SIZES["full"]},
     controls={"FrameRate": CAMERA_FRAME_RATE},
     raw={"size": (1920, 1080)},
 )
@@ -234,7 +235,7 @@ class CameraStream:
             encoded = {}
             for profile in profiles:
                 if profile == "compact":
-                    scaled = cv2.resize(frame, (960, 540), interpolation=cv2.INTER_AREA)
+                    scaled = cv2.resize(frame, CAMERA_STREAM_SIZES["compact"], interpolation=cv2.INTER_AREA)
                     ok, jpeg = cv2.imencode(".jpg", scaled, [cv2.IMWRITE_JPEG_QUALITY, 83])
                 else:
                     ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, FULL_JPEG_QUALITY])
@@ -284,7 +285,7 @@ def video_feed():
 @app.route("/")
 def index():
     """Render the main control page."""
-    return render_template("index.html")
+    return render_template("index.html", camera_sizes=CAMERA_STREAM_SIZES, camera_fps=CAMERA_FRAME_RATE)
 
 
 @app.route("/battery")

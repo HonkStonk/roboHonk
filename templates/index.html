@@ -41,11 +41,17 @@
     <main class="dashboard">
         <section class="video panel" aria-labelledby="camera-heading">
             <div class="panel-heading">
-                <h2 id="camera-heading"><svg><use href="#icon-camera"/></svg> Robot camera</h2>
+                <div class="camera-title">
+                    <h2 id="camera-heading"><svg><use href="#icon-camera"/></svg> Robot camera</h2>
+                    <span id="stream-mode" class="stream-mode"></span>
+                </div>
                 <span class="stream-status" id="stream-status">Connecting</span>
             </div>
             <div class="video-frame">
-                <img id="stream" data-src="{{ url_for('video_feed') }}" width="1280" height="720" alt="View from the robot camera">
+                <img id="stream" data-src="{{ url_for('video_feed') }}"
+                    data-full-height="{{ camera_sizes.full[1] }}" data-compact-height="{{ camera_sizes.compact[1] }}"
+                    data-fps="{{ camera_fps }}" width="{{ camera_sizes.full[0] }}" height="{{ camera_sizes.full[1] }}"
+                    alt="View from the robot camera">
             </div>
             <div class="tilt">
                 <h3>Camera tilt</h3>
@@ -70,8 +76,10 @@
                     <button class="right" data-drive="right" type="button" aria-label="Right" title="Right (→)"><svg class="turn-right"><use href="#icon-up"/></svg> <span>Right</span></button>
                     <button class="backward" data-drive="backward" type="button" aria-label="Backward" title="Backward (↓)"><svg class="down"><use href="#icon-up"/></svg> <span>Back</span></button>
                 </div>
-                <p id="drive-status" class="detail" role="status"></p>
-                <p id="encoder-reading" class="detail"></p>
+                <div class="drive-readings">
+                    <p id="drive-status" class="detail" role="status"></p>
+                    <p id="encoder-reading" class="detail"></p>
+                </div>
             </section>
 
             <section class="panel coprocessor" aria-labelledby="coprocessor-heading">

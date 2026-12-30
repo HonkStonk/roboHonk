@@ -83,19 +83,24 @@ updatePiHealth();
 setInterval(updatePiHealth, 5000);
 
 const stream = byId("stream");
+const compactStream = matchMedia("(pointer: coarse)").matches;
+const streamMode = byId("stream-mode");
 
 function showStream() {
+    const height = stream.naturalHeight || (compactStream ? stream.dataset.compactHeight : stream.dataset.fullHeight);
+    streamMode.textContent = `${height}p @ ${stream.dataset.fps} fps`;
     byId("stream-status").textContent = "Live";
     byId("stream-status").dataset.live = "true";
 }
 
 stream.addEventListener("load", showStream);
 stream.addEventListener("error", () => {
+    streamMode.textContent = "";
     byId("stream-status").textContent = "Unavailable";
     delete byId("stream-status").dataset.live;
 });
 if (stream.dataset.src) {
-    stream.src = stream.dataset.src + (matchMedia("(pointer: coarse)").matches ? "?size=compact" : "");
+    stream.src = stream.dataset.src + (compactStream ? "?size=compact" : "");
 }
 
 const driveStatus = byId("drive-status");
@@ -257,6 +262,27 @@ const motionLabels = {
     right_direction: "Right encoder moved the wrong way", timeout: "Move timed out"
 };
 
+let tofRateSample;
+let measuredTofFps;
+
+function updateTofRate(tof, firmware) {
+    if (tof?.state !== "ranging") {
+        tofRateSample = undefined;
+        measuredTofFps = undefined;
+        return;
+    }
+    const now = performance.now();
+    if (!tofRateSample || tofRateSample.firmware !== firmware || tof.frames < tofRateSample.frames) {
+        tofRateSample = { frames: tof.frames, time: now, firmware };
+        measuredTofFps = undefined;
+    } else if (now - tofRateSample.time >= 2500) {
+        const elapsed = now - tofRateSample.time;
+        const frames = tof.frames - tofRateSample.frames;
+        measuredTofFps = frames > 0 ? Math.round((1000 * frames) / elapsed) : undefined;
+        tofRateSample = { frames: tof.frames, time: now, firmware };
+    }
+}
+
 function displayMotion(state) {
     const motion = state.motion;
     const motionMessage = motion?.calibrated
@@ -267,6 +293,7 @@ function displayMotion(state) {
         ? `Left ${motion.left_ticks} ticks · Right ${motion.right_ticks} ticks` : "";
     const tof = state.tof;
     const bus = state.tof_bus;
+    updateTofRate(tof, state.firmware);
     const addresses = [...new Set(bus?.scans.flatMap(scan => scan.addresses) ?? [])];
     let message = "";
     if (tof?.state === "ranging") {
@@ -276,9 +303,9 @@ function displayMotion(state) {
                 : "No valid distance";
         const address = bus?.selected_address ? ` (${bus.selected_address})` : "";
         message = `ToF${address} · ${reading}`;
-        if (tof.int_edges !== undefined) {
-            message += tof.int_edges ? ` · INT ${tof.int_edges} pulses` : " · Polling";
-        }
+        if (tof.bus_khz) message += ` · ${tof.bus_khz} kHz`;
+        const fps = measuredTofFps ?? tof.target_fps;
+        if (fps) message += ` · ${fps} fps`;
     } else if (tof) {
         const labels = {
             no_ack: "No I²C response",

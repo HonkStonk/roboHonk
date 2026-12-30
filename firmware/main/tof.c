@@ -416,9 +416,9 @@ int tof_command(const char *line, char *response, size_t size)
                            age >= 0 && age <= 300 ? zones[i] : -1);
     }
     length += snprintf(response + length, size - length,
-                       " %d %d %d %u %d %" PRIu32 " %s\n",
+                       " %d %d %d %u %d %" PRIu32 " %s %u %u\n",
                        probe.device_id, probe.revision_id, (int)probe.io_error, probe.init_status,
                        irq_enabled ? gpio_get_level(TOF_INT) : -1, edges,
-                       probe.io_error ? probe.io_step : "-");
+                       probe.io_error ? probe.io_step : "-", TOF_BUS_HZ / 1000U, TOF_FRAME_HZ);
     return length;
 }

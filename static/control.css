@@ -36,6 +36,8 @@ h1 { font-size: clamp(1.35rem, 3vw, 1.8rem); letter-spacing: -.055em; }
 .panel-heading { display: flex; min-height: 3.25rem; align-items: center; justify-content: space-between; gap: .5rem; padding: .75rem 1rem; }
 h2 { display: flex; align-items: center; gap: .55rem; font-size: 1rem; letter-spacing: -.02em; }
 h2 svg { color: var(--accent); }
+.camera-title { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .65rem; }
+.stream-mode { color: var(--muted); font-size: .76rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 h3 { font-size: .86rem; font-weight: 650; }
 .stream-status, .connection { display: inline-flex; gap: .4rem; align-items: center; white-space: nowrap; font-size: .76rem; font-weight: 650; color: var(--muted); }
 .stream-status::before, .connection::before { content: ""; width: .44rem; height: .44rem; border-radius: 50%; background: currentColor; }
@@ -69,6 +71,7 @@ kbd { font: 600 .65rem ui-monospace, monospace; color: var(--muted); }
 .dpad .stop { background: #452b2a; border-color: #784b47; color: #ffc1ba; font-size: .8rem; }
 .dpad .stop:active, .dpad .stop[data-active="true"] { background: #ffc1ba; color: #301615; }
 
+.drive-readings { padding: 0 1rem 1rem; text-align: center; }
 .coprocessor-body { padding: .15rem 1rem 1rem; }
 .device-name { font-weight: 650; font-size: .88rem; }
 .detail { color: var(--muted); font-size: .8rem; line-height: 1.45; margin-top: .2rem; }
@@ -93,6 +96,12 @@ button:disabled, input:disabled { cursor: default; }
     .controls { gap: .65rem; }
     .panel-heading { min-height: 2.75rem; }
     .tilt { padding-block: .55rem; }
+}
+@media (max-width: 360px) {
+    .video .panel-heading { padding-inline: .55rem; gap: .35rem; }
+    .camera-title { column-gap: .35rem; }
+    .camera-title h2 { font-size: .875rem; gap: .4rem; }
+    .stream-mode { font-size: .7rem; }
 }
 @media (pointer: coarse) { kbd { display: none; } }
 
