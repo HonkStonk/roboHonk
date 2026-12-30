@@ -74,11 +74,11 @@ camera_position = 0.5
 camera_position_lock = Lock()
 servos.camServo(camera_position)
 
-DRIVE_STEPS = {
-    "forward": (40, 40),
-    "backward": (-40, -40),
-    "left": (-24, 24),
-    "right": (24, -24),
+DRIVE_RATES = {
+    "forward": (300, 300),
+    "backward": (-300, -300),
+    "left": (-235, 235),
+    "right": (235, -235),
 }
 
 BATTERY_SAMPLE_INTERVAL = 1.0
@@ -494,8 +494,10 @@ def control_motors():
             if any(type(value) is not int or abs(value) > 100 for value in targets) or not any(targets):
                 return jsonify(error="Send two signed wheel targets from -100 to 100 ticks."), 400
             coprocessor.command("MOVE", *targets)
-        elif isinstance(action, str) and action in DRIVE_STEPS:
-            coprocessor.command("MOVE", *DRIVE_STEPS[action])
+        elif isinstance(action, str) and action in DRIVE_RATES:
+            held = data.get("hold") is True
+            coprocessor.command("DRIVE", *DRIVE_RATES[action], 300 if held else 220,
+                                int(held and data.get("renew") is True))
         else:
             return jsonify(error="Unknown drive command."), 400
     except CommandRejected as error:
@@ -503,8 +505,13 @@ def control_motors():
             "busy": "Wait for the current move and neutral pause to finish.",
             "uncalibrated": "Wheel directions and motor pins need calibration.",
             "stopped": "Drive command cancelled.",
+            "expired": "Drive signal expired. Release and press again.",
+            "left_stall": "Left wheel stalled",
+            "right_stall": "Right wheel stalled",
+            "left_direction": "Left encoder moved the wrong way",
+            "right_direction": "Right encoder moved the wrong way",
         }
-        return jsonify(error=messages.get(str(error), str(error))), 409
+        return jsonify(error=messages.get(str(error), str(error)), code=str(error)), 409
     except OSError as error:
         return jsonify(error=str(error)), 503
     return jsonify(accepted=True), 202

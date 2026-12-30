@@ -121,7 +121,7 @@ button:disabled, input:disabled { cursor: default; }
 .firmware-progress progress { flex: 1; accent-color: var(--accent); height: .65rem; }
 #flash-percent { min-width: 3ch; text-align: right; color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
 
-.dpad :is([data-drive="left"], [data-drive="right"]) { touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.dpad button { touch-action: none; user-select: none; -webkit-touch-callout: none; }
 
 .health-dialog { width: min(27rem, calc(100% - 1rem)); max-height: 92dvh; padding: 0; overflow: auto; color: inherit; }
 .health-dialog::backdrop { background: rgb(7 11 8 / 78%); }

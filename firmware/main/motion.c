@@ -16,14 +16,22 @@
 #define PWM_BITS 14
 #define MAX_OFFSET_US 190
 #define MAX_JOG_MS 120
+#define MAX_DRIVE_OFFSET_US 210
+#define MAX_DRIVE_RATE 450
+#define DRIVE_LEASE_MIN_MS 80
+#define DRIVE_LEASE_MAX_MS 320
+#define DRIVE_COOLDOWN_US 90000
+#define DRIVE_SPEED_SAMPLE_US 50000
+#define DRIVE_STALL_US 350000
 #define MAX_TARGET_TICKS 100
 #define COOLDOWN_US 350000
-#define STALL_US 240000
+#define STALL_US 330000
 #define ARM_US 1500000
 #define SETTLE_US 140000
 #define TARGET_TOLERANCE 6
 #define OVERSHOOT_TOLERANCE 12
-#define MOVE_TIMEOUT_US 800000
+#define MOVE_TIMEOUT_US 1200000
+#define POSITION_COAST_US 78000
 #define SPEED_SAMPLE_US 20000
 
 typedef struct {
@@ -42,6 +50,7 @@ typedef struct {
     int best;
     int speed_sample_ticks;
     int projected_coast;
+    int measured_rate;
     int64_t speed_sample_at;
     int64_t powered_at;
     int64_t last_progress;
@@ -59,10 +68,11 @@ static portMUX_TYPE encoder_lock = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t motion_lock;
 static bool mapped;
 static const char *state = "idle";
+static const char *drive_fault;
 static int64_t deadline, available_at;
 static int pulse_us[] = {NEUTRAL_US, NEUTRAL_US};
 
-typedef enum { IDLE, JOG, TARGET } motion_mode_t;
+typedef enum { IDLE, JOG, TARGET, DRIVE } motion_mode_t;
 static motion_mode_t mode;
 
 static int phase(const encoder_t *encoder)
@@ -113,17 +123,87 @@ static void stop_motion(const char *reason, int64_t now)
     set_pulse(0, 0);
     set_pulse(1, 0);
     if (mode != IDLE) {
-        available_at = now + COOLDOWN_US;
+        available_at = now + (mode == DRIVE ? DRIVE_COOLDOWN_US : COOLDOWN_US);
     }
+    wheels[0].measured_rate = wheels[1].measured_rate = 0;
     mode = IDLE;
     state = reason;
+}
+
+static int wheel_feedforward(int wheel, int direction)
+{
+    // Floor tests at 120 ms showed that the right wheel needs more effort forward.
+    static const int offsets[2][2] = {{130, 130}, {125, 185}};
+    return offsets[wheel][direction > 0];
+}
+
+static void update_drive(int64_t now)
+{
+    encoder_t snapshot[2];
+    int progress[2];
+    read_encoders(snapshot);
+    for (int i = 0; i < 2; ++i) {
+        const wheel_t *wheel = &wheels[i];
+        int direction = wheel->target > 0 ? 1 : -1;
+        progress[i] = (int32_t)(snapshot[i].ticks - wheel->start) * wheel->encoder_sign * direction;
+    }
+    for (int i = 0; i < 2; ++i) {
+        wheel_t *wheel = &wheels[i];
+        int direction = wheel->target > 0 ? 1 : -1;
+        if (progress[i] < wheel->best - 8) {
+            drive_fault = i == 0 ? "left_direction" : "right_direction";
+            stop_motion(drive_fault, now);
+            return;
+        }
+        if (progress[i] > wheel->best) {
+            wheel->best = progress[i];
+            wheel->last_progress = now;
+        }
+        if (now - wheel->last_progress >= DRIVE_STALL_US) {
+            drive_fault = i == 0 ? "left_stall" : "right_stall";
+            stop_motion(drive_fault, now);
+            return;
+        }
+        int64_t elapsed = now - wheel->speed_sample_at;
+        if (elapsed < DRIVE_SPEED_SAMPLE_US) {
+            continue;
+        }
+        int instant = (int)((int64_t)(progress[i] - wheel->speed_sample_ticks) * 1000000 / elapsed);
+        wheel->measured_rate = (wheel->measured_rate + instant) / 2;
+        wheel->speed_sample_at = now;
+        wheel->speed_sample_ticks = progress[i];
+
+        int rate = abs(wheel->target);
+        int effort = wheel_feedforward(i, direction);
+        if (wheel->best > 6 && now - wheel->last_progress < 100000) {
+            // Moving wheels need less effort than wheels starting from rest.
+            static const int reductions[2][2] = {{18, 12}, {8, 35}};
+            effort -= reductions[i][direction > 0];
+        }
+        int balance = 0;
+        if (rate == abs(wheels[1 - i].target)) {
+            balance = (progress[1 - i] - progress[i]) / 2;
+            if (balance > 38) balance = 38;
+            if (balance < -38) balance = -38;
+        }
+        int offset = effort + (rate - 300) / 8 + (rate - wheel->measured_rate) / 7 + balance;
+        if (offset > MAX_DRIVE_OFFSET_US) offset = MAX_DRIVE_OFFSET_US;
+        if (offset < 75) offset = 75;
+        set_pulse(wheel->channel, direction * wheel->motor_sign * offset);
+    }
 }
 
 static void update_motion(void *arg)
 {
     xSemaphoreTake(motion_lock, portMAX_DELAY);
     int64_t now = esp_timer_get_time();
-    if (mode == JOG && now >= deadline) {
+    if (mode == DRIVE) {
+        if (now >= deadline) {
+            stop_motion("drive_expired", now);
+        } else {
+            update_drive(now);
+        }
+    } else if (mode == JOG && now >= deadline) {
         stop_motion("jog_done", now);
     } else if (mode == TARGET && now >= deadline) {
         stop_motion("timeout", now);
@@ -164,7 +244,7 @@ static void update_motion(void *arg)
 
             // Estimate travel while a neutral frame takes effect and the wheel coasts.
             if (now - wheel->speed_sample_at >= SPEED_SAMPLE_US) {
-                int64_t projected = (progress - wheel->speed_sample_ticks) * 40000
+                int64_t projected = (progress - wheel->speed_sample_ticks) * POSITION_COAST_US
                                     / (now - wheel->speed_sample_at);
                 wheel->projected_coast = projected > 0 ? (int)projected : 0;
                 wheel->speed_sample_ticks = (int)progress;
@@ -185,12 +265,13 @@ static void update_motion(void *arg)
                 break;
             }
             // Raise effort through the driver's dead band only while progress is slow.
-            int offset = 80 + (remaining > 22 ? 44 : 2 * (int)remaining);
-            offset += (int)((now - wheel->last_progress) / 3200);
-            if (offset > 145) {
-                offset = 145;
+            int floor = wheel_feedforward(i, direction);
+            int offset = floor + (remaining > 22 ? 12 : (int)remaining / 2);
+            offset += (int)((now - wheel->last_progress) / 5500);
+            if (offset > MAX_DRIVE_OFFSET_US) {
+                offset = MAX_DRIVE_OFFSET_US;
             }
-            int ramp = 80 + (int)((now - wheel->powered_at) / 1700);
+            int ramp = floor - 18 + (int)((now - wheel->powered_at) / 1700);
             if (ramp < offset) {
                 offset = ramp;
             }
@@ -211,7 +292,7 @@ static void update_motion(void *arg)
 int motion_command(const char *line, char *response, size_t size)
 {
     char id[17], extra;
-    int pin, offset, duration, left, right, lm, rm, le, re;
+    int pin, offset, duration, left, right, lm, rm, le, re, renew;
     const char *error = NULL;
     int length = 0;
     xSemaphoreTake(motion_lock, portMAX_DELAY);
@@ -228,6 +309,7 @@ int motion_command(const char *line, char *response, size_t size)
                           pulse_us[0], pulse_us[1], mapped, state);
     } else if (sscanf(line, "STOP %16[0-9a-f] %c", id, &extra) == 1) {
         stop_motion("stopped", now);
+        drive_fault = NULL;
         length = snprintf(response, size, "ACCEPTED %s\n", id);
     } else if (sscanf(line, "JOG %16[0-9a-f] %2d %4d %3d %c",
                       id, &pin, &offset, &duration, &extra) == 4) {
@@ -254,6 +336,41 @@ int motion_command(const char *line, char *response, size_t size)
             wheels[0] = (wheel_t){.channel = pin - 4, .motor_sign = lm, .encoder_sign = le};
             wheels[1] = (wheel_t){.channel = 5 - pin, .motor_sign = rm, .encoder_sign = re};
             mapped = true;
+            length = snprintf(response, size, "ACCEPTED %s\n", id);
+        }
+    } else if (sscanf(line, "DRIVE %16[0-9a-f] %4d %4d %3d %1d %c",
+                      id, &left, &right, &duration, &renew, &extra) == 5) {
+        if (!mapped) {
+            error = "uncalibrated";
+        } else if (drive_fault) {
+            error = drive_fault;
+        } else if (renew && mode != DRIVE) {
+            error = "expired";
+        } else if (!left || !right || abs(left) > MAX_DRIVE_RATE || abs(right) > MAX_DRIVE_RATE
+                   || duration < DRIVE_LEASE_MIN_MS || duration > DRIVE_LEASE_MAX_MS || renew > 1) {
+            error = "bounds";
+        } else if (mode == DRIVE && ((left > 0) != (wheels[0].target > 0)
+                                    || (right > 0) != (wheels[1].target > 0))) {
+            stop_motion("stopped", now);
+            error = "busy";
+        } else if (mode != DRIVE && (mode != IDLE || now < available_at)) {
+            error = "busy";
+        } else {
+            if (mode == IDLE) {
+                encoder_t snapshot[2];
+                read_encoders(snapshot);
+                for (int i = 0; i < 2; ++i) {
+                    wheels[i].start = snapshot[i].ticks;
+                    wheels[i].best = wheels[i].speed_sample_ticks = wheels[i].measured_rate = 0;
+                    wheels[i].last_progress = now;
+                    wheels[i].speed_sample_at = now - DRIVE_SPEED_SAMPLE_US;
+                }
+            }
+            wheels[0].target = left;
+            wheels[1].target = right;
+            deadline = now + duration * 1000;
+            state = "driving";
+            mode = DRIVE;
             length = snprintf(response, size, "ACCEPTED %s\n", id);
         }
     } else if (sscanf(line, "MOVE %16[0-9a-f] %4d %4d %c", id, &left, &right, &extra) == 3) {

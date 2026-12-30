@@ -48,17 +48,18 @@ The `tof_bus`
 status lists responding addresses and shows which pins read high with weak
 internal pulldowns, before the probes enable internal pull-ups.
 
-The drive buttons request one relative movement in encoder ticks. The ESP32
-returns to neutral on target completion, a stall, reversed encoder feedback,
-a timeout, or Stop. It checks final position after the wheels settle. Ground
-distance and turn angle depend on the measured wheel circumference, encoder
-counts per revolution, and track width.
+The drive buttons and arrow keys drive while held. A quick tap gives a short
+nudge. The Pi refreshes the command while the control is held. The ESP32
+returns to neutral on release, Stop, a stall, reversed encoder feedback, or
+if the command expires. It adjusts PWM for each wheel using encoder speed and
+the measured forward and reverse effort settings.
 
 `GET /coprocessor` reports raw left/right counts, invalid quadrature
 transitions, both PWM pulse widths, motion state, and ToF status.
-`POST /control_motors` accepts the drive-button actions and a signed wheel
-target such as `{"action":"ticks","left":24,"right":-24}`. A 202 response
-acknowledges the request. The motion status reports the result.
+`POST /control_motors` still accepts signed wheel targets such as
+`{"action":"ticks","left":24,"right":-24}` for short encoder-position tests.
+Ground distance and turn angle depend on the measured wheel circumference,
+encoder counts per revolution, and track width.
 
 ### Camera detection models
 

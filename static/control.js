@@ -230,27 +230,119 @@ cameraModel.addEventListener("change", async () => {
 pollCameraModel();
 
 const driveStatus = byId("drive-status");
+const driveButtons = new Map([...document.querySelectorAll("[data-drive]")]
+    .map(button => [button.dataset.drive, button]));
 let driveError = "";
+let heldDrive = null;
+let sentDrive = null;
+let driveTimer;
+let drivePending = false;
+let stopRequested = false;
 
-async function drive(action) {
-    try {
-        await post("/control_motors", { action });
-        driveError = "";
-    } catch (error) {
-        driveError = error.message;
-        driveStatus.textContent = driveError;
+async function sendDrive(data) {
+    const response = await fetch("/control_motors", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+        signal: AbortSignal.timeout(600)
+    });
+    const result = await response.json();
+    if (!response.ok) throw Object.assign(new Error(result.error), { code: result.code });
+}
+
+async function updateDrive() {
+    clearTimeout(driveTimer);
+    if (drivePending) return;
+    let delay = 95;
+    const intent = heldDrive;
+    const stopping = stopRequested || (sentDrive && (sentDrive !== intent || intent.released));
+    if (stopping && !stopRequested && sentDrive === intent && intent.released) {
+        const remaining = 175 - (performance.now() - intent.startedAt);
+        if (remaining > 0) {
+            driveTimer = setTimeout(updateDrive, remaining);
+            return;
+        }
     }
+    if (!stopping && !intent) return;
+    drivePending = true;
+    try {
+        if (stopping) {
+            stopRequested = false;
+            sentDrive = null;
+            if (heldDrive === intent && intent?.released) heldDrive = null;
+            await sendDrive({ action: "stop" });
+        } else {
+            const renew = sentDrive === intent;
+            await sendDrive({ action: intent.action, hold: true, renew });
+            if (!renew) intent.startedAt = performance.now();
+            sentDrive = intent;
+        }
+    } catch (error) {
+        if (error.code !== "busy" || stopping) {
+            if (heldDrive === intent) {
+                if (intent) delete driveButtons.get(intent.action).dataset.active;
+                heldDrive = null;
+            }
+            if (!stopping) stopRequested = true;
+            driveError = error.message;
+            driveStatus.textContent = driveError;
+        }
+    } finally {
+        drivePending = false;
+        if (stopRequested || (!stopping && (heldDrive !== intent || (sentDrive && intent.released)))) delay = 0;
+        if (heldDrive || sentDrive || stopRequested) driveTimer = setTimeout(updateDrive, delay);
+    }
+}
+
+function startDrive(action, owner) {
+    if (heldDrive?.owner === owner && !heldDrive.released) return;
+    if (heldDrive) delete driveButtons.get(heldDrive.action).dataset.active;
+    driveError = "";
+    heldDrive = { action, owner, released: false, startedAt: null };
+    driveButtons.get(action).dataset.active = "true";
+    updateDrive();
+}
+
+function releaseDrive(owner) {
+    if (heldDrive?.owner !== owner) return;
+    delete driveButtons.get(heldDrive.action).dataset.active;
+    heldDrive.released = true;
+    updateDrive();
+}
+
+function stopDrive() {
+    if (heldDrive) delete driveButtons.get(heldDrive.action).dataset.active;
+    heldDrive = null;
+    stopRequested = true;
+    updateDrive();
 }
 
 function tilt(direction, fine = false) {
     return post("/move_servo", { direction, fine }).catch(console.error);
 }
 
-const driveButtons = new Map();
-for (const button of document.querySelectorAll("[data-drive]")) {
-    const action = button.dataset.drive;
-    driveButtons.set(action, button);
-    button.addEventListener("click", () => drive(action));
+for (const [action, button] of driveButtons) {
+    if (action === "stop") {
+        button.addEventListener("click", () => { driveError = ""; stopDrive(); });
+        continue;
+    }
+    button.addEventListener("pointerdown", event => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        button.setPointerCapture(event.pointerId);
+        startDrive(action, event.pointerId);
+    });
+    button.addEventListener("pointerup", event => releaseDrive(event.pointerId));
+    for (const type of ["pointercancel", "lostpointercapture"]) {
+        button.addEventListener(type, event => {
+            if (heldDrive?.owner === event.pointerId && !heldDrive.released) stopDrive();
+        });
+    }
+    button.addEventListener("click", event => {
+        if (event.detail === 0) {
+            startDrive(action, button);
+            releaseDrive(button);
+        }
+    });
 }
 
 const tiltButtons = new Map();
@@ -276,7 +368,6 @@ const driveKeys = new Map([
     ["ArrowLeft", "left"], ["ArrowRight", "right"], [" ", "stop"]
 ]);
 const tiltKeys = new Map([["w", "up"], ["s", "down"]]);
-const keysPressed = new Set();
 let tiltOwner = null;
 let tiltDirection = null;
 let tiltTimer = null;
@@ -312,9 +403,7 @@ function stopTilt() {
 
 function clearKeys() {
     stopTilt();
-    if ([...keysPressed].some(key => key !== " ")) drive("stop");
-    for (const key of keysPressed) delete driveButtons.get(driveKeys.get(key)).dataset.active;
-    keysPressed.clear();
+    if (heldDrive || sentDrive) stopDrive();
 }
 
 window.addEventListener("blur", clearKeys);
@@ -347,16 +436,18 @@ document.addEventListener("keydown", event => {
     const action = driveKeys.get(event.key);
     if (!action || (event.key === " " && event.target.closest?.("button:not([data-drive])"))) return;
     event.preventDefault();
-    if (event.repeat || keysPressed.has(event.key)) return;
-    keysPressed.add(event.key);
-    driveButtons.get(action).dataset.active = "true";
-    drive(action);
+    if (event.repeat) return;
+    if (action === "stop") {
+        driveError = "";
+        stopDrive();
+    } else {
+        startDrive(action, event.key);
+    }
 });
 
 document.addEventListener("keyup", event => {
     if (event.key.toLowerCase() === tiltOwner) stopTilt();
-    if (!keysPressed.delete(event.key)) return;
-    delete driveButtons.get(driveKeys.get(event.key)).dataset.active;
+    releaseDrive(event.key);
 });
 
 const phaseNames = {
@@ -382,6 +473,7 @@ function toHex(rgb) {
 
 const motionLabels = {
     idle: "Ready", stopped: "Stopped", reached: "Target reached", moving: "Moving",
+    driving: "Driving", drive_expired: "Drive signal ended",
     settling: "Settling", position_error: "Stopped outside the position tolerance",
     left_stall: "Left wheel stalled", right_stall: "Right wheel stalled",
     left_direction: "Left encoder moved the wrong way",
