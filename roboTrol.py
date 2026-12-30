@@ -1,4 +1,7 @@
 from concurrent.futures import CancelledError
+from pathlib import Path
+from os import getloadavg
+from shutil import disk_usage
 from threading import Condition, Lock, Thread
 
 from flask import Flask, Response, render_template, jsonify, request
@@ -19,6 +22,7 @@ import hwDef
 from coprocessor import CommandRejected, Coprocessor
 from packSensor import packSensor
 from servoController import ServoController
+from tools.health_log import latest_sample
 import time  # Often useful for timing or delays if needed
 
 app = Flask(__name__)
@@ -58,25 +62,13 @@ CONFIDENCE_THRESHOLD = 0.5  # You can adjust this value
 # Initialize camera, battery, servo, and motors
 picam2 = Picamera2()
 
-# Configure Picamera2 for the AI Camera, enabling the IMX500 processing pipeline
-# We use the raw configuration to access the full sensor data and metadata
-# The IMX500 post-processing is handled by the firmware and driver,
-# and the results appear in the metadata.
-# Using the preview configuration might still work depending on how the IMX500
-# integrates, but raw capture is often used when directly accessing metadata.
-# Let's start with your existing preview config and see if the metadata is available.
-# If not, we might need to switch to a raw configuration.
+# Limit capture work and MJPEG bandwidth on the fanless Pi.
+CAMERA_FRAME_RATE = 24
+FULL_JPEG_QUALITY = 85
 config = picam2.create_preview_configuration(
-    main={"size": (1920, 1080)},
-    # Add the controls to request the CNN output tensor in the metadata
-    # The exact control name might vary; check libcamera/picamera2 documentation
-    # The documentation you provided mentioned controls::rpi::CnnOutputTensor
-    # Let's try accessing it via the metadata object directly.
-    # controls={"FrameRate": 60, "rpi.CnnOutputTensor": True}, # This control might not be set directly in config
-    controls={"FrameRate": 60},  # Keep your existing controls
-    raw={
-        "size": (1920, 1080)
-    },  # Request raw stream to potentially access more metadata
+    main={"size": (1280, 720)},
+    controls={"FrameRate": CAMERA_FRAME_RATE},
+    raw={"size": (1920, 1080)},
 )
 picam2.configure(config)
 
@@ -245,7 +237,7 @@ class CameraStream:
                     scaled = cv2.resize(frame, (960, 540), interpolation=cv2.INTER_AREA)
                     ok, jpeg = cv2.imencode(".jpg", scaled, [cv2.IMWRITE_JPEG_QUALITY, 83])
                 else:
-                    ok, jpeg = cv2.imencode(".jpg", frame)
+                    ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, FULL_JPEG_QUALITY])
                 if ok:
                     image = jpeg.tobytes()
                     encoded[profile] = (
@@ -302,6 +294,39 @@ def battery_status():
     if reading is None:
         return jsonify({"error": "Battery reading unavailable"}), 503
     return jsonify(reading)
+
+
+@app.get("/pi-health")
+def pi_health():
+    try:
+        temperature_c = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+    except (OSError, ValueError):
+        temperature_c = None
+    sample = latest_sample()
+    input_voltage = throttle_flags = None
+    try:
+        input_voltage = float(sample["input_voltage"].split("=")[-1].removesuffix("V"))
+    except (AttributeError, KeyError, ValueError):
+        pass
+    try:
+        throttle_flags = int(sample["throttled"].split("=")[-1], 16)
+    except (AttributeError, KeyError, ValueError):
+        pass
+
+    uptime_seconds = memory_available_mib = memory_total_mib = disk_free_gib = None
+    try:
+        uptime_seconds = int(float(Path("/proc/uptime").read_text().split()[0]))
+        memory = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+        memory_available_mib = int(memory["MemAvailable"].split()[0]) // 1024
+        memory_total_mib = int(memory["MemTotal"].split()[0]) // 1024
+        disk_free_gib = round(disk_usage("/").free / (1024 ** 3), 1)
+    except (OSError, ValueError, KeyError, IndexError):
+        pass
+    return jsonify(temperature_c=temperature_c, input_voltage=input_voltage,
+                   throttle_flags=throttle_flags, sampled_at=sample.get("time"),
+                   wifi=sample.get("wifi"), cpu_load=getloadavg(),
+                   uptime_seconds=uptime_seconds, memory_available_mib=memory_available_mib,
+                   memory_total_mib=memory_total_mib, disk_free_gib=disk_free_gib)
 
 
 @app.get("/coprocessor")

@@ -2,6 +2,7 @@
 
 const byId = id => document.getElementById(id);
 const pinout = byId("pinout");
+const piHealth = byId("pi-health-dialog");
 
 async function fetchJSON(url, options) {
     const response = await fetch(url, { cache: "no-store", ...options });
@@ -34,6 +35,52 @@ async function updateBattery() {
 
 updateBattery();
 setInterval(updateBattery, 5000);
+
+function renderPiHealth(data = {}) {
+    const format = (value, places, unit = "") => Number.isFinite(value)
+        ? value.toFixed(places) + unit : "—";
+    const temperature = format(data.temperature_c, 1, " °C");
+    const voltage = format(data.input_voltage, 2, " V");
+    byId("pi-temperature").textContent = temperature;
+    byId("pi-voltage").textContent = voltage;
+
+    const limits = ["Undervoltage", "CPU frequency capped", "Throttling", "Soft temperature limit"];
+    const flags = shift => Number.isInteger(data.throttle_flags)
+        ? limits.filter((_, bit) => data.throttle_flags & (1 << (shift + bit))).join(", ") || "None"
+        : "—";
+    const minutes = Number.isFinite(data.uptime_seconds) ? Math.floor(data.uptime_seconds / 60) : null;
+    const signal = data.wifi?.find(line => line.startsWith("signal:"))?.slice(7).trim();
+    const frequency = data.wifi?.find(line => line.startsWith("freq:"))?.slice(5).trim();
+    const readings = {
+        temperature,
+        voltage,
+        active: flags(0),
+        history: flags(16),
+        load: format(data.cpu_load?.[0], 2),
+        memory: Number.isFinite(data.memory_available_mib) && Number.isFinite(data.memory_total_mib)
+            ? `${data.memory_available_mib} MiB of ${data.memory_total_mib} MiB` : "—",
+        storage: format(data.disk_free_gib, 1, " GiB"),
+        wifi: signal ? [signal, frequency && `${frequency} MHz`].filter(Boolean).join(" · ")
+            : data.wifi?.includes("Not connected.") ? "Disconnected" : "—",
+        uptime: minutes === null ? "—"
+            : `${Math.floor(minutes / 1440)}d ${Math.floor(minutes / 60) % 24}h ${minutes % 60}m`,
+        sampled: data.sampled_at ? new Date(data.sampled_at).toLocaleTimeString() : "—"
+    };
+    for (const [field, value] of Object.entries(readings)) {
+        byId(`health-${field}`).textContent = value;
+    }
+}
+
+async function updatePiHealth() {
+    try {
+        renderPiHealth(await fetchJSON("/pi-health"));
+    } catch {
+        renderPiHealth();
+    }
+}
+
+updatePiHealth();
+setInterval(updatePiHealth, 5000);
 
 const stream = byId("stream");
 
@@ -149,8 +196,14 @@ byId("open-pinout")?.addEventListener("click", () => {
     pinout.showModal();
 });
 
+byId("open-pi-health").addEventListener("click", () => {
+    clearKeys();
+    piHealth.showModal();
+    updatePiHealth();
+});
+
 document.addEventListener("keydown", event => {
-    if (pinout?.open || event.altKey || event.ctrlKey || event.metaKey ||
+    if (pinout?.open || piHealth.open || event.altKey || event.ctrlKey || event.metaKey ||
         event.target.closest?.("input, textarea, select, [contenteditable]")) return;
 
     const key = event.key.toLowerCase();
@@ -229,6 +282,8 @@ function displayMotion(state) {
     } else if (tof) {
         const labels = {
             no_ack: "No I²C response",
+            bus_error: "I²C bus error",
+            read_error: "Waiting for sensor to recover",
             bad_id: "Unexpected sensor ID",
             id_read_error: "I²C ID read failed",
             init_error: "Sensor initialization failed"
@@ -238,6 +293,10 @@ function displayMotion(state) {
         const details = [];
         if (addresses.length) details.push(`Found ${addresses.join(", ")}`);
         else if (scanned) details.push(`${scanned} address probes`);
+        if (tof.state === "bus_error" && bus?.scans[0].idle_high.includes(2)
+            && !bus.scans[0].idle_high.includes(1)) {
+            details.push("SDA held low (GPIO1)");
+        }
         if (tof.device_id) details.push(`ID ${tof.device_id}`);
         if (tof.revision_id) details.push(`rev ${tof.revision_id}`);
         if (tof.state === "bad_id" && tof.device_id) details.push("Expected 0xf0 / 0x02");
@@ -294,7 +353,7 @@ async function pollCoprocessor() {
     } catch {
         displayCoprocessor({ phase: "offline", message: "Could not reach RoboPi." });
     } finally {
-        setTimeout(pollCoprocessor, 500);
+        setTimeout(pollCoprocessor, 250);
     }
 }
 

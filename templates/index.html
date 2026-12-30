@@ -24,6 +24,12 @@
         </div>
         <div class="masthead-actions">
             <button type="button" id="open-pinout" aria-haspopup="dialog" aria-controls="pinout">Pinout</button>
+            <div class="pi-temperature">
+                <span>Pi CPU</span>
+                <span id="pi-temperature">—</span>
+                <span class="pi-input">Pi input <span id="pi-voltage">—</span></span>
+            </div>
+            <button type="button" id="open-pi-health" aria-haspopup="dialog" aria-controls="pi-health-dialog">Pi health</button>
             <div class="battery" id="battery" aria-label="Battery">
                 <span class="battery-icon" aria-hidden="true"><span id="battery-level"></span></span>
                 <span id="battery-reading">—</span>
@@ -39,7 +45,7 @@
                 <span class="stream-status" id="stream-status">Connecting</span>
             </div>
             <div class="video-frame">
-                <img id="stream" data-src="{{ url_for('video_feed') }}" width="1920" height="1080" alt="View from the robot camera">
+                <img id="stream" data-src="{{ url_for('video_feed') }}" width="1280" height="720" alt="View from the robot camera">
             </div>
             <div class="tilt">
                 <h3>Camera tilt</h3>
@@ -102,6 +108,25 @@
             </section>
         </div>
     </main>
+
+    <dialog id="pi-health-dialog" class="health-dialog panel" aria-labelledby="pi-health-heading">
+        <div class="panel-heading">
+            <h2 id="pi-health-heading">Raspberry Pi health</h2>
+            <form method="dialog"><button autofocus>Close</button></form>
+        </div>
+        <dl class="health-readings">
+            <dt>CPU temperature</dt><dd id="health-temperature">—</dd>
+            <dt>5 V input</dt><dd id="health-voltage">—</dd>
+            <dt>Active limits</dt><dd id="health-active">—</dd>
+            <dt>Events since boot</dt><dd id="health-history">—</dd>
+            <dt>CPU load (1 min)</dt><dd id="health-load">—</dd>
+            <dt>Memory available</dt><dd id="health-memory">—</dd>
+            <dt>Storage free</dt><dd id="health-storage">—</dd>
+            <dt>Wi-Fi</dt><dd id="health-wifi">—</dd>
+            <dt>Uptime</dt><dd id="health-uptime">—</dd>
+            <dt>Power and Wi-Fi sampled</dt><dd id="health-sampled">—</dd>
+        </dl>
+    </dialog>
 
     <dialog id="pinout" class="pinout panel" aria-labelledby="pinout-heading">
         <div class="panel-heading">

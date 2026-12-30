@@ -4,11 +4,14 @@
 #include <stdio.h>
 
 #include "esp_err.h"
+#include "esp_rom_sys.h"
 
 #include "esp_timer.h"
 #include "vl53l5cx_api.h"
 
 #define ZONE_COUNT 16
+#define TOF_BUS_HZ 400000
+#define TOF_FRAME_HZ 20
 #define TOF_ADDRESS 0x29
 #define TOF_INT GPIO_NUM_3
 #define I2C_TIMEOUT_MS 100
@@ -116,6 +119,43 @@ static unsigned sample_with_weak_pulldowns(void)
     return levels;
 }
 
+static void clear_stalled_bus(void)
+{
+    const gpio_config_t input = {
+        .pin_bit_mask = (1ULL << GPIO_NUM_1) | (1ULL << GPIO_NUM_2),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&input);
+    esp_rom_delay_us(20);
+    if (line_levels() != 2) {
+        return;
+    }
+
+    // Release both lines before enabling their open-drain outputs.
+    gpio_set_level(GPIO_NUM_1, 1);
+    gpio_set_level(GPIO_NUM_2, 1);
+    gpio_set_direction(GPIO_NUM_1, GPIO_MODE_INPUT_OUTPUT_OD);
+    gpio_set_direction(GPIO_NUM_2, GPIO_MODE_INPUT_OUTPUT_OD);
+
+    for (unsigned pulse = 0; pulse < 9 && line_levels() == 2; ++pulse) {
+        gpio_set_level(GPIO_NUM_2, 0);
+        esp_rom_delay_us(10);
+        gpio_set_level(GPIO_NUM_2, 1);
+        esp_rom_delay_us(10);
+    }
+
+    // End the interrupted transfer with a STOP if SCL can rise.
+    gpio_set_level(GPIO_NUM_2, 0);
+    gpio_set_level(GPIO_NUM_1, 0);
+    esp_rom_delay_us(10);
+    gpio_set_level(GPIO_NUM_2, 1);
+    esp_rom_delay_us(10);
+    gpio_set_level(GPIO_NUM_1, 1);
+    esp_rom_delay_us(10);
+    gpio_config(&input);
+}
+
 static void scan_bus(i2c_master_bus_handle_t bus, bus_scan_t *result)
 {
     if (!bus) {
@@ -167,7 +207,7 @@ static bool identify_sensor(i2c_master_bus_handle_t bus, unsigned address, senso
     const i2c_device_config_t config = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = address,
-        .scl_speed_hz = 100000,
+        .scl_speed_hz = TOF_BUS_HZ,
         .scl_wait_us = 20000,
     };
     probe->io_step = "open";
@@ -203,12 +243,41 @@ static bool identify_sensor(i2c_master_bus_handle_t bus, unsigned address, senso
     return false;
 }
 
+static void read_frames(void)
+{
+    set_state("waiting");
+    int64_t last_frame = esp_timer_get_time();
+    while (esp_timer_get_time() - last_frame < 2000000) {
+        // Fall back to the data-ready register if INT is unwired or a pulse was missed.
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000 / TOF_FRAME_HZ));
+        uint8_t ready = 0;
+        if (vl53l5cx_check_data_ready(&sensor, &ready)
+            || (ready && vl53l5cx_get_ranging_data(&sensor, &results))) {
+            set_state("read_error");
+        } else if (ready) {
+            last_frame = esp_timer_get_time();
+            portENTER_CRITICAL(&frame_lock);
+            for (int i = 0; i < ZONE_COUNT; ++i) {
+                bool valid = results.nb_target_detected[i] > 0
+                             && results.target_status[i] == 5 && results.distance_mm[i] > 0;
+                distances[i] = valid ? results.distance_mm[i] : -1;
+            }
+            ++frames;
+            frame_time = last_frame;
+            state = "ranging";
+            portEXIT_CRITICAL(&frame_lock);
+        }
+    }
+    set_state("read_error");
+}
+
 static void range_task(void *arg)
 {
     setup_interrupt();
     while (true) {
         bus_scan_t scans[2] = {0};
         unsigned powered_lines = sample_with_weak_pulldowns();
+        clear_stalled_bus();
         portENTER_CRITICAL(&frame_lock);
         external_high = powered_lines;
         ++scan_count;
@@ -218,9 +287,9 @@ static void range_task(void *arg)
         const char *failure = "no_ack";
         bool have_probe = false;
         for (int reversed = 0; reversed < 2; ++reversed) {
-            // An ACK on the documented pins settles their orientation. Driving
-            // the wires swapped after that can disrupt the target's I2C state.
-            if (reversed && saw_address(&scans[0], TOF_ADDRESS)) {
+            // Only try swapped pins when the documented bus was idle and
+            // the default target did not answer.
+            if (reversed && (scans[0].idle != 3 || saw_address(&scans[0], TOF_ADDRESS))) {
                 break;
             }
             i2c_master_bus_handle_t bus = open_bus(reversed);
@@ -261,10 +330,14 @@ static void range_task(void *arg)
                 set_state("initializing");
                 uint8_t status = vl53l5cx_init(&sensor);
                 if (!status) status = vl53l5cx_set_resolution(&sensor, VL53L5CX_RESOLUTION_4X4);
-                if (!status) status = vl53l5cx_set_ranging_frequency_hz(&sensor, 10);
+                if (!status) status = vl53l5cx_set_ranging_frequency_hz(&sensor, TOF_FRAME_HZ);
                 if (!status) status = vl53l5cx_start_ranging(&sensor);
                 if (!status) {
-                    goto ranging;
+                    read_frames();
+                    i2c_master_bus_rm_device(sensor.platform.handle);
+                    i2c_del_master_bus(bus);
+                    failure = "read_error";
+                    goto retry;
                 }
                 portENTER_CRITICAL(&frame_lock);
                 diagnostics.init_status = status;
@@ -275,37 +348,15 @@ static void range_task(void *arg)
             }
             i2c_del_master_bus(bus);
         }
+retry:
         portENTER_CRITICAL(&frame_lock);
+        selected_address = selected_sda = 0;
         if (!have_probe) {
             diagnostics = (sensor_diagnostics_t){.device_id = -1, .revision_id = -1};
         }
         portEXIT_CRITICAL(&frame_lock);
         set_state(failure);
         vTaskDelay(pdMS_TO_TICKS(2500));
-    }
-
-ranging:
-    set_state("waiting");
-    while (true) {
-        // Fall back to the data-ready register if INT is unwired or a pulse was missed.
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
-        uint8_t ready = 0;
-        if (vl53l5cx_check_data_ready(&sensor, &ready)
-            || (ready && vl53l5cx_get_ranging_data(&sensor, &results))) {
-            set_state("read_error");
-        } else if (ready) {
-            int64_t now = esp_timer_get_time();
-            portENTER_CRITICAL(&frame_lock);
-            for (int i = 0; i < ZONE_COUNT; ++i) {
-                bool valid = results.nb_target_detected[i] > 0
-                             && results.target_status[i] == 5 && results.distance_mm[i] > 0;
-                distances[i] = valid ? results.distance_mm[i] : -1;
-            }
-            ++frames;
-            frame_time = now;
-            state = "ranging";
-            portEXIT_CRITICAL(&frame_lock);
-        }
     }
 }
 

@@ -36,12 +36,17 @@ uses GPIO9/10. The VL53L5CX uses GPIO1 for SDA, GPIO2 for SCL, and address
 for data if it misses an interrupt or INT is unwired. The ToF telemetry at
 `/coprocessor` reports 16 zones in sensor order, in millimetres, plus the frame
 age and number of INT falling edges. Zones without a fresh, valid distance
-are null. At startup and while the sensor is missing, the ESP32 probes addresses
-`0x08` through `0x77` at 100 kHz. It tries GPIO1/GPIO2 swapped when the
-default address does not respond on the documented pins. Ranging starts after the ESP32 reads the expected device ID `0xf0` and revision
-`0x02`. The `tof_bus` status lists responding addresses and shows which pins
-read high with weak internal pulldowns, before the probes enable internal
-pull-ups.
+are null. At startup and while the sensor is missing, the ESP32 checks the bus
+and sends up to nine recovery clocks if SDA is held low while SCL is high.
+It probes addresses `0x08` through `0x77` at 100 kHz and tries GPIO1/GPIO2
+swapped if the documented bus is idle and the default address does not
+respond. Register transfers use 400 kHz. Ranging begins at 20 frames per second
+in 4×4 mode after the ESP32 reads device ID `0xf0` and revision `0x02`. The Pi
+reads the latest frame about five times per second, and the dashboard polls
+about four times per second. If ranging stalls, the ESP32 retries initialization.
+The `tof_bus`
+status lists responding addresses and shows which pins read high with weak
+internal pulldowns, before the probes enable internal pull-ups.
 
 The drive buttons request one relative movement in encoder ticks. The ESP32
 returns to neutral on target completion, a stall, reversed encoder feedback,
@@ -54,6 +59,14 @@ transitions, both PWM pulse widths, motion state, and ToF status.
 `POST /control_motors` accepts the drive-button actions and a signed wheel
 target such as `{"action":"ticks","left":24,"right":-24}`. A 202 response
 acknowledges the request. The motion status reports the result.
+
+### Pi health
+
+The dashboard shows CPU temperature and the Pi's sampled 5 V input. The Pi
+health button opens a summary with power and thermal flags, Wi-Fi, load, memory,
+storage, and uptime. The `tools/robohonk-health.service` user service samples
+power and Wi-Fi about every 20 seconds and writes a rotating log at
+`~/.local/state/robohonk/health.jsonl` with resource counters and local HTTP timing.
 
 ### Build on another Pi
 

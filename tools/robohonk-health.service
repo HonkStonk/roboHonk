@@ -1,0 +1,13 @@
+[Unit]
+Description=RoboHonk health sampling
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/vsGit/roboHonk/tools/health_log.py
+Nice=15
+IOSchedulingClass=idle
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

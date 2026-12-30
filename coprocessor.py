@@ -101,8 +101,11 @@ def build_firmware(version):
             idf_command(
                 "idf.py", "-C", FIRMWARE, "-B", build,
                 "-D", f"SDKCONFIG={build / 'sdkconfig'}",
-                "-D", f"ROBOHONK_VERSION={version}", "build", timeout=600,
+                "-D", f"ROBOHONK_VERSION={version}", "reconfigure", timeout=180,
             )
+            # Leave CPU and memory headroom for the camera and Remote SSH.
+            idf_command("nice", "-n", "10", "env", "CMAKE_BUILD_PARALLEL_LEVEL=1",
+                        "cmake", "--build", build, timeout=600)
             if firmware_version() != version:
                 raise RuntimeError("Firmware source changed during compilation. Run the build again.")
             marker.touch()
@@ -403,7 +406,7 @@ class Coprocessor:
                     tof = exchange(link, "TOF")
                     with self.lock:
                         self.state["tof"] = tof
-                    next_tof_sample = time.monotonic() + 0.50
+                    next_tof_sample = time.monotonic() + 0.20
                     continue
                 elif time.monotonic() >= next_i2c_sample:
                     scan = exchange(link, "I2C")
@@ -412,7 +415,8 @@ class Coprocessor:
                     next_i2c_sample = time.monotonic() + 1
                     continue
                 else:
-                    self.pending_event.wait(0.05)
+                    next_sample = min(heartbeat, next_motion_sample, next_tof_sample, next_i2c_sample)
+                    self.pending_event.wait(max(0, next_sample - time.monotonic()))
                     continue
                 with self.lock:
                     self.state["rgb"] = rgb
