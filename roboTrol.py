@@ -75,10 +75,10 @@ camera_position_lock = Lock()
 servos.camServo(camera_position)
 
 DRIVE_RATES = {
-    "forward": (300, 300),
-    "backward": (-300, -300),
-    "left": (-235, 235),
-    "right": (235, -235),
+    "forward": (360, 360),
+    "backward": (-360, -360),
+    "left": (-282, 282),
+    "right": (282, -282),
 }
 
 BATTERY_SAMPLE_INTERVAL = 1.0
