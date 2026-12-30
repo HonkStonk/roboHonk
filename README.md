@@ -60,6 +60,27 @@ transitions, both PWM pulse widths, motion state, and ToF status.
 target such as `{"action":"ticks","left":24,"right":-24}`. A 202 response
 acknowledges the request. The motion status reports the result.
 
+### Camera detection models
+
+The camera card can switch among installed IMX500 object-detection models.
+MobileNet SSD v2 starts by default. NanoDet Plus comes from the Raspberry Pi
+model package. YOLO11n is offered when the official
+\`imx500_network_yolo11n_pp.rpk\` is present in \`/usr/share/imx500-models/\` or
+\`~/.local/share/robohonk/models/\`. The model stays on the AI Camera. The
+first upload of a new network can take tens of seconds. The picker shows
+camera-reported upload progress when available, followed by camera startup.
+
+The app reads model-specific label and box metadata, then passes normalized
+corner coordinates to Picamera2 for projection into the camera image. Its
+confidence threshold is 0.5. The dashboard draws optional box and range
+overlays over either stream size without encoding separate video feeds.
+
+Use **Boxes** for class labels and **ToF** for the projected 4×4 range grid.
+With both enabled, a box receives an approximate distance when recent
+overlapping zones provide a consistent result. The grid uses nominal lens
+angles and the camera crop, assuming parallel optical axes. It has not been
+calibrated for the physical offset between the two sensors.
+
 ### Pi health
 
 The dashboard shows CPU temperature and the Pi's sampled 5 V input. The Pi

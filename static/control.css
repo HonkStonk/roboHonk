@@ -44,9 +44,20 @@ h3 { font-size: .86rem; font-weight: 650; }
 .stream-status[data-live="true"], .connection[data-phase="ready"] { color: var(--accent); }
 .connection:is([data-phase="checking"], [data-phase="building"], [data-phase="flashing"], [data-phase="restarting"], [data-phase="approval"], [data-phase="blank"]) { color: var(--amber); }
 .connection[data-phase="error"] { color: #ff9a95; }
-.video-frame { aspect-ratio: 16 / 9; background: #0c100e; }
+.video-frame { position: relative; aspect-ratio: 16 / 9; background: #0c100e; }
 .video-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.tilt { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .8rem 1rem; }
+#vision-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.camera-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem .85rem; padding: .8rem 1rem; }
+.camera-model-control { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .55rem; font-size: .85rem; }
+.camera-model-control label { font-weight: 650; }
+.camera-model-control select { min-width: 0; max-width: 100%; padding: .45rem .6rem; border: 1px solid var(--border); border-radius: .55rem; background: var(--control); color: inherit; font: inherit; }
+.overlay-controls { display: flex; align-items: center; gap: .45rem; margin: 0; padding: 0; border: 0; }
+.overlay-controls label { display: flex; align-items: center; gap: .33rem; padding: .28rem .4rem; border-radius: .4rem; font-size: .8rem; cursor: pointer; white-space: nowrap; }
+.overlay-controls input { margin: 0; accent-color: var(--accent); }
+.camera-controls .tilt-buttons { margin-inline-start: auto; }
+.camera-model-feedback { flex: 1 0 100%; display: flex; gap: .65rem; align-items: center; }
+.camera-model-feedback progress { flex: 1; min-width: 3rem; height: .6rem; accent-color: var(--accent); }
+
 
 button { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 44px; padding: .5rem .75rem; border: 1px solid #46584b; border-radius: .7rem; background: var(--control); color: inherit; font: inherit; font-weight: 650; cursor: pointer; touch-action: manipulation; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -95,7 +106,7 @@ button:disabled, input:disabled { cursor: default; }
     .dashboard { grid-template-columns: minmax(0, 1fr); gap: .65rem; }
     .controls { gap: .65rem; }
     .panel-heading { min-height: 2.75rem; }
-    .tilt { padding-block: .55rem; }
+    .camera-controls { padding-block: .55rem; }
 }
 @media (max-width: 360px) {
     .video .panel-heading { padding-inline: .55rem; gap: .35rem; }

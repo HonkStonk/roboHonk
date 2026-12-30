@@ -227,9 +227,13 @@ class Coprocessor:
                 self.pending_event.clear()
             self.approved = False
 
+    def tof_snapshot(self):
+        with self.lock:
+            return self.state.get("tof"), self.state.get("_tof_received_at")
+
     def status(self):
         with self.lock:
-            return self.state.copy()
+            return {key: value for key, value in self.state.items() if key != "_tof_received_at"}
 
     def set_rgb(self, rgb):
         with self.lock:
@@ -408,6 +412,7 @@ class Coprocessor:
                     tof = exchange(link, "TOF")
                     with self.lock:
                         self.state["tof"] = tof
+                        self.state["_tof_received_at"] = time.monotonic()
                     next_tof_sample = time.monotonic() + 0.20
                     continue
                 elif time.monotonic() >= next_i2c_sample:

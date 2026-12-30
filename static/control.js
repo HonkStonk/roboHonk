@@ -103,6 +103,132 @@ if (stream.dataset.src) {
     stream.src = stream.dataset.src + (compactStream ? "?size=compact" : "");
 }
 
+const cameraModel = byId("camera-model");
+const cameraModelStatus = byId("camera-model-status");
+const uploadProgress = byId("camera-model-progress");
+const overlayCanvas = byId("vision-overlay");
+const overlayContext = overlayCanvas.getContext("2d");
+const showBoxes = byId("show-boxes");
+const showTof = byId("show-tof");
+let selectingModel = false;
+let loadingModel = false;
+let overlay = {};
+
+function drawOverlay() {
+    const { width, height } = overlayCanvas;
+    const context = overlayContext;
+    context.clearRect(0, 0, width, height);
+    if (loadingModel || selectingModel || byId("stream-status").dataset.live !== "true") return;
+    context.font = "600 21px system-ui";
+    context.textBaseline = "top";
+    function label(text, left, top, color) {
+        const labelWidth = context.measureText(text).width + 12;
+        const x = Math.max(0, Math.min(left, width - labelWidth));
+        const y = Math.max(0, Math.min(top, height - 31));
+        context.fillStyle = "rgba(12, 16, 14, .84)";
+        context.fillRect(x, y, labelWidth, 30);
+        context.fillStyle = color;
+        context.fillText(text, x + 6, y + 4);
+    }
+    if (showTof.checked) {
+        context.strokeStyle = "rgba(117, 219, 255, .6)";
+        context.lineWidth = 1.5;
+        for (const [x, y, right, bottom, mm] of overlay.zones || []) {
+            context.strokeRect(x * width, y * height, (right - x) * width, (bottom - y) * height);
+            label(`${mm} mm`, x * width + 4, y * height + 4, "#99e4ff");
+        }
+    }
+    if (showBoxes.checked) {
+        context.strokeStyle = "#9ff0b2";
+        context.lineWidth = 2.5;
+        for (const { bounds: [x, y, right, bottom], label: name, mm } of overlay.boxes || []) {
+            context.strokeRect(x * width, y * height, (right - x) * width, (bottom - y) * height);
+            const distance = showTof.checked && Number.isFinite(mm) ? ` · ~${mm} mm` : "";
+            label(name + distance, x * width, y * height - 31, "#9ff0b2");
+        }
+    }
+}
+
+async function pollCameraOverlay() {
+    try {
+        if (!document.hidden && !loadingModel && !selectingModel && (showBoxes.checked || showTof.checked)
+            && byId("stream-status").dataset.live === "true") {
+            overlay = await fetchJSON("/camera-overlays");
+        } else {
+            overlay = {};
+        }
+    } catch {
+        overlay = {};
+    } finally {
+        drawOverlay();
+        setTimeout(pollCameraOverlay, 125);
+    }
+}
+for (const toggle of [showBoxes, showTof]) toggle.addEventListener("change", drawOverlay);
+stream.addEventListener("error", drawOverlay);
+pollCameraOverlay();
+
+function showCameraModelMessage(message, loading = false, progress = null) {
+    cameraModelStatus.textContent = message;
+    byId("camera-model-feedback").hidden = !message;
+    uploadProgress.hidden = !loading;
+    if (Number.isFinite(progress)) uploadProgress.value = progress;
+    else uploadProgress.removeAttribute("value");
+}
+
+function renderCameraModel(state) {
+    const loading = state.active !== state.requested;
+    if (!cameraModel.options.length) {
+        cameraModel.add(new Option("No active model", "", false, false));
+        cameraModel.options[0].disabled = true;
+        for (const [id, name] of Object.entries(state.models)) {
+            cameraModel.add(new Option(name, id));
+        }
+    }
+    cameraModel.value = state.requested || "";
+    cameraModel.disabled = loading || cameraModel.options.length < 2;
+    loadingModel = loading;
+    if (loading) {
+        overlay = {};
+        drawOverlay();
+        const percent = state.progress;
+        const message = percent === 100 ? "Starting camera…" :
+            Number.isFinite(percent) ? `Uploading model · ${percent}%` : "Preparing model…";
+        showCameraModelMessage(message, true, percent);
+    } else {
+        showCameraModelMessage(state.error);
+    }
+}
+
+async function pollCameraModel() {
+    try {
+        if (selectingModel) return;
+        const status = await fetchJSON("/camera-model");
+        if (!selectingModel) renderCameraModel(status);
+    } catch {
+        if (!selectingModel) showCameraModelMessage("Camera model status unavailable.");
+    } finally {
+        setTimeout(pollCameraModel, loadingModel ? 400 : 2000);
+    }
+}
+
+cameraModel.addEventListener("change", async () => {
+    selectingModel = true;
+    cameraModel.disabled = true;
+    overlay = {};
+    drawOverlay();
+    showCameraModelMessage("Preparing model…", true);
+    try {
+        renderCameraModel(await post("/camera-model", { model: cameraModel.value }));
+    } catch (error) {
+        showCameraModelMessage(error.message);
+    } finally {
+        selectingModel = false;
+    }
+});
+
+pollCameraModel();
+
 const driveStatus = byId("drive-status");
 let driveError = "";
 

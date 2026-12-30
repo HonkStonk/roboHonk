@@ -52,9 +52,17 @@
                     data-full-height="{{ camera_sizes.full[1] }}" data-compact-height="{{ camera_sizes.compact[1] }}"
                     data-fps="{{ camera_fps }}" width="{{ camera_sizes.full[0] }}" height="{{ camera_sizes.full[1] }}"
                     alt="View from the robot camera">
+                <canvas id="vision-overlay" width="{{ camera_sizes.full[0] }}" height="{{ camera_sizes.full[1] }}" aria-hidden="true"></canvas>
             </div>
-            <div class="tilt">
-                <h3>Camera tilt</h3>
+            <div class="camera-controls">
+                <div class="camera-model-control">
+                    <label for="camera-model">Detection model</label>
+                    <select id="camera-model" disabled></select>
+                </div>
+                <fieldset class="overlay-controls" aria-label="Video overlays">
+                    <label><input id="show-boxes" type="checkbox" checked> Boxes</label>
+                    <label><input id="show-tof" type="checkbox"> ToF</label>
+                </fieldset>
                 <div class="tilt-buttons">
                     <button class="tilt-button" data-tilt="up" type="button" aria-label="Tilt camera up" title="Tilt up (W)">
                         <svg><use href="#icon-camera"/></svg><svg><use href="#icon-up"/></svg><kbd>W</kbd>
@@ -62,6 +70,10 @@
                     <button class="tilt-button" data-tilt="down" type="button" aria-label="Tilt camera down" title="Tilt down (S)">
                         <svg><use href="#icon-camera"/></svg><svg class="down"><use href="#icon-up"/></svg><kbd>S</kbd>
                     </button>
+                </div>
+                <div id="camera-model-feedback" class="camera-model-feedback" hidden>
+                    <p id="camera-model-status" class="detail" role="status"></p>
+                    <progress id="camera-model-progress" max="100" aria-label="Model upload progress" hidden></progress>
                 </div>
             </div>
         </section>
