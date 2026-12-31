@@ -129,6 +129,18 @@ button:disabled, input:disabled { cursor: default; }
 .health-readings { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: .75rem; margin: 0; padding: 1rem; font-size: .85rem; }
 .health-readings dt { color: var(--muted); }
 .health-readings dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.pi-backup, .pi-power { padding: .85rem 1rem; border-top: 1px solid var(--border); }
+.pi-backup h3 { margin: 0; font-size: .95rem; }
+.pi-backup > .detail { margin: .45rem 0; }
+.pi-backup progress { display: block; width: 100%; height: .65rem; accent-color: var(--accent); }
+.pi-backup time { color: inherit; margin-inline-start: .25rem; }
+.pi-backup-restore { margin-top: .75rem; }
+.pi-backup-restore summary { cursor: pointer; }
+.pi-backup-restore label { display: block; margin-top: .55rem; font-size: .8rem; color: var(--muted); }
+.pi-backup-restore input, .pi-backup-restore select { width: 100%; }
+.pi-power-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.pi-power-actions button:disabled { opacity: .6; }
+.pi-power .detail { margin: .6rem 0 0; }
 
 .pinout { width: min(36rem, calc(100% - 1rem)); max-width: none; max-height: calc(100% - 1rem); padding: 0; overflow: auto; color: inherit; }
 .pinout::backdrop { background: rgb(7 11 8 / 78%); }

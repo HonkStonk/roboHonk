@@ -60,8 +60,8 @@
                     <select id="camera-model" disabled></select>
                 </div>
                 <fieldset class="overlay-controls" aria-label="Video overlays">
-                    <label><input id="show-boxes" type="checkbox" checked> Boxes</label>
-                    <label><input id="show-tof" type="checkbox"> ToF</label>
+                    <label><input id="show-boxes" type="checkbox"{% if camera_overlays.boxes %} checked{% endif %}> Boxes</label>
+                    <label><input id="show-tof" type="checkbox"{% if camera_overlays.tof %} checked{% endif %}> ToF</label>
                 </fieldset>
                 <div class="tilt-buttons">
                     <button class="tilt-button" data-tilt="up" type="button" aria-label="Tilt camera up" title="Tilt up (W)">
@@ -75,6 +75,7 @@
                     <p id="camera-model-status" class="detail" role="status"></p>
                     <progress id="camera-model-progress" max="100" aria-label="Model upload progress" hidden></progress>
                 </div>
+                <p id="camera-overlay-feedback" class="camera-model-feedback detail" role="status" hidden></p>
             </div>
         </section>
 
@@ -147,6 +148,30 @@
             <dt>Uptime</dt><dd id="health-uptime">—</dd>
             <dt>Power and Wi-Fi sampled</dt><dd id="health-sampled">—</dd>
         </dl>
+        <section class="pi-backup" aria-labelledby="pi-backup-heading">
+            <h3 id="pi-backup-heading">SD card backup</h3>
+            <p class="detail">Last backup <time id="pi-backup-last">Never</time></p>
+            <button type="button" id="pi-backup-start" disabled>Back up now</button>
+            <p class="detail" id="pi-backup-status" role="status" hidden></p>
+            <progress id="pi-backup-progress" max="100" aria-label="SD card backup progress" hidden></progress>
+            <details class="pi-backup-restore">
+                <summary>Restore from image</summary>
+                <div id="pi-backup-images" hidden>
+                    <label for="pi-backup-image">Backup image</label>
+                    <select id="pi-backup-image"></select>
+                </div>
+                <label for="pi-backup-path">Path on Windows</label>
+                <input id="pi-backup-path" type="text" value="Y:\Backup\robopi" readonly>
+                <p class="detail">In Raspberry Pi Imager, choose <strong>Use custom</strong> and select the .img file. Write it to a spare SD card at least as large as the original, then boot the Pi from that card.</p>
+            </details>
+        </section>
+        <div class="pi-power">
+            <div class="pi-power-actions">
+                <button type="button" data-pi-power="reboot">Reboot Pi</button>
+                <button type="button" data-pi-power="shutdown">Shut down Pi</button>
+            </div>
+            <p id="pi-power-status" class="detail" role="status" hidden></p>
+        </div>
     </dialog>
 
     <dialog id="pinout" class="pinout panel" aria-labelledby="pinout-heading">

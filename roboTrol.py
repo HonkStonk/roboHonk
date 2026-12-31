@@ -1,70 +1,29 @@
-from concurrent.futures import CancelledError
 from pathlib import Path
+import json
 from os import getloadavg
 from shutil import disk_usage
-from threading import Condition, Lock, Thread
+from subprocess import SubprocessError, run
+from threading import Event, Lock, Thread
 
 from flask import Flask, Response, render_template, jsonify, request
-from picamera2 import Picamera2
-
-from picamera2.devices.imx500 import IMX500
-from picamera2.devices.imx500.imx500 import FW_NETWORK_STAGE
-from camera_ranging import distance_for_box, project_zones
-import cv2
+from camera_stream import CAMERA_FRAME_RATE, CAMERA_MODEL_PREFERENCE, CAMERA_STREAM_SIZES, CameraStream, save_camera_setting
 import hwDef
 from coprocessor import CommandRejected, Coprocessor
 from packSensor import packSensor
 from servoController import ServoController
+from tools.backup_sd import STATE as BACKUP_STATE, credentials_ready
 from tools.health_log import latest_sample
 import time
 
 app = Flask(__name__)
+power_lock = Lock()
+power_requested = Event()
+POWER_ACTIONS = {"reboot": "reboot", "shutdown": "poweroff"}
+BACKUP_SERVICE = "robohonk-backup.service"
+OVERLAY_PREFERENCE = CAMERA_MODEL_PREFERENCE.with_name("camera-overlays.json")
+DEFAULT_OVERLAYS = {"boxes": True, "tof": False}
 coprocessor = Coprocessor(hwDef.motorMapping)
-
-MODEL_DIRECTORY = Path("/usr/share/imx500-models")
-LOCAL_MODELS = Path.home() / ".local/share/robohonk/models"
-CAMERA_MODELS = {
-    "mobilenet": ("MobileNet SSD v2", MODEL_DIRECTORY / "imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk"),
-    "nanodet": ("NanoDet Plus", MODEL_DIRECTORY / "imx500_network_nanodet_plus_416x416_pp.rpk"),
-    "yolo11": ("YOLO11n", MODEL_DIRECTORY / "imx500_network_yolo11n_pp.rpk"),
-}
-if not CAMERA_MODELS["yolo11"][1].is_file():
-    CAMERA_MODELS["yolo11"] = ("YOLO11n", LOCAL_MODELS / "imx500_network_yolo11n_pp.rpk")
-
-DEFAULT_CAMERA_MODEL = "mobilenet"
-CONFIDENCE_THRESHOLD = 0.5
-COCO_LABELS = Path(__file__).with_name("coco_labels.txt").read_text().splitlines()
-
-# Limit capture work and MJPEG bandwidth on the fanless Pi.
-CAMERA_FRAME_RATE = 24
-MODEL_START_TIMEOUT = 120
-CAMERA_STREAM_SIZES = {"full": (1280, 720), "compact": (960, 540)}
-FULL_JPEG_QUALITY = 85
-
-
-def open_camera(model, wait_for_frame=False, on_loading=None):
-    imx500 = IMX500(str(CAMERA_MODELS[model][1])) if model is not None else IMX500("")
-    if on_loading is not None:
-        on_loading(imx500)
-    camera = Picamera2(imx500.camera_num)
-    try:
-        config = camera.create_preview_configuration(
-            main={"size": CAMERA_STREAM_SIZES["full"]},
-            controls={"FrameRate": CAMERA_FRAME_RATE},
-            raw={"size": (1920, 1080)},
-        )
-        camera.configure(config)
-        camera.start()
-        if wait_for_frame:
-            # A newly selected network may still be uploading to the sensor.
-            # Keep the existing MJPEG clients waiting for its first frame.
-            first_frame = camera.wait(camera.capture_request(wait=False), timeout=MODEL_START_TIMEOUT)
-            first_frame.release()
-    except Exception:
-        camera.close()
-        raise
-    return camera, imx500
-
+camera_stream = CameraStream(coprocessor.tof_snapshot)
 
 bat = packSensor()
 servos = ServoController()
@@ -113,250 +72,6 @@ def sample_battery():
 Thread(target=sample_battery, name="battery-sampler", daemon=True).start()
 
 
-def detection_boxes(frame, metadata, imx500, camera, model):
-    """Return clipped pixel boxes, or None when this frame has no inference."""
-    outputs = imx500.get_outputs(metadata, add_batch=True)
-    if outputs is None or len(outputs) < 3:
-        return None
-
-    boxes, scores, classes = (tensor[0] for tensor in outputs[:3])
-    intrinsics = imx500.network_intrinsics
-    normalize = model == "yolo11" or (intrinsics and intrinsics.bbox_normalization)
-    xy_order = model == "yolo11" or (intrinsics and intrinsics.bbox_order == "xy")
-    if normalize:
-        input_width, input_height = imx500.get_input_size()
-        boxes = boxes / ([input_width, input_height] * 2 if xy_order else [input_height, input_width] * 2)
-    if xy_order:
-        boxes = boxes[:, [1, 0, 3, 2]]
-
-    labels = (intrinsics.labels if intrinsics else None) or COCO_LABELS
-    if model == "yolo11" or (intrinsics and intrinsics.ignore_dash_labels):
-        labels = [label for label in labels if label and label != "-"]
-    height, width = frame.shape[:2]
-    annotations = []
-    for box, score, class_id in zip(boxes, scores, classes):
-        ymin, xmin, ymax, xmax = box
-        if not (score > CONFIDENCE_THRESHOLD and xmin < xmax and ymin < ymax):
-            continue
-        # Picamera2 accepts normalized y/x corners and returns pixel x/y/width/height.
-        x, y, w, h = map(int, imx500.convert_inference_coords(tuple(box), metadata, camera))
-        left, top = max(0, x), max(0, y)
-        right, bottom = min(x + w, width - 1), min(y + h, height - 1)
-        if right <= left or bottom <= top:
-            continue
-        class_id = int(class_id)
-        label = labels[class_id] if 0 <= class_id < len(labels) else f"Class {class_id}"
-        annotations.append((left, top, right, bottom, f"{label}: {score:.2f}"))
-    return annotations
-
-
-class CameraStream:
-    """Capture and annotate once, then publish the newest JPEG for each active size."""
-    def __init__(self):
-        self.changed = Condition()
-        self.viewers = {"full": 0, "compact": 0}
-        self.frames = {}
-        self.sequence = 0
-        self.models = {key: name for key, (name, path) in CAMERA_MODELS.items() if path.is_file()}
-        self.active_model = DEFAULT_CAMERA_MODEL
-        self.requested_model = self.active_model
-        self.model_error = None
-        self.loading_sensor = None
-        self.overlay = None
-        self.first_capture = True
-        try:
-            self.camera, self.imx500 = open_camera(self.active_model)
-        except Exception:
-            app.logger.exception("Could not start the default AI Camera model")
-            self.active_model = self.requested_model = None
-            self.model_error = "Could not load MobileNet SSD v2."
-            self.camera, self.imx500 = open_camera(None)
-        Thread(target=self.capture, name="camera-stream", daemon=True).start()
-
-    def model_status(self):
-        with self.changed:
-            loading_sensor = self.loading_sensor
-            status = dict(models=self.models, active=self.active_model, requested=self.requested_model,
-                          error=self.model_error, progress=None)
-            if loading_sensor is not None:
-                # The driver can briefly report the previous upload's counters.
-                try:
-                    current, total = loading_sensor.get_fw_upload_progress(FW_NETWORK_STAGE)
-                    if total and total == CAMERA_MODELS[self.requested_model][1].stat().st_size:
-                        status["progress"] = min(100, 100 * current // total)
-                except (OSError, ValueError, IndexError):
-                    pass
-            return status
-
-    def track_model_upload(self, sensor):
-        with self.changed:
-            self.loading_sensor = sensor
-
-    def overlay_status(self):
-        with self.changed:
-            overlay = self.overlay
-        if overlay is None or time.monotonic() - overlay[0] > 0.35:
-            return dict(zones=[], boxes=[])
-        return overlay[1]
-
-    def select_model(self, model):
-        with self.changed:
-            if self.requested_model != self.active_model:
-                return False
-            self.requested_model = model
-            self.model_error = None
-            if model != self.active_model:
-                self.overlay = None
-            self.changed.notify_all()
-            return True
-
-    def change_model(self, model):
-        previous = self.active_model
-        error = None
-        try:
-            if self.camera is not None:
-                self.camera.close()
-                self.camera = self.imx500 = None
-            self.camera, self.imx500 = open_camera(model, wait_for_frame=True, on_loading=self.track_model_upload)
-        except Exception:
-            app.logger.exception("AI Camera failed to load model %s", model)
-            error = f"Could not load {self.models[model]}."
-            model = previous
-            try:
-                self.camera, self.imx500 = open_camera(previous, wait_for_frame=True)
-            except Exception:
-                app.logger.exception("Could not restore the previous camera model")
-                self.camera = self.imx500 = None
-                model = None
-        with self.changed:
-            self.active_model = self.requested_model = model
-            self.loading_sensor = None
-            self.model_error = error
-
-    def next_request(self):
-        picam2 = self.camera
-        if not picam2.started:
-            picam2.start()
-        job = picam2.capture_request(wait=False)
-        timeout = MODEL_START_TIMEOUT if self.first_capture else 3
-        self.first_capture = False
-        try:
-            return picam2.wait(job, timeout=timeout)
-        except TimeoutError:
-            app.logger.warning("No camera frame for %s seconds. Restarting capture.", timeout)
-            picam2.cancel_all_and_flush()
-            picam2.stop()
-            # A frame can finish as the timeout fires. Return that buffer too.
-            try:
-                late_frame = picam2.wait(job, timeout=0)
-            except (CancelledError, TimeoutError):
-                pass
-            else:
-                late_frame.release()
-            picam2.start()
-            return None
-
-    def capture(self):
-        annotations = []
-        last_inference = 0
-        last_error = float("-inf")
-        while True:
-            with self.changed:
-                self.changed.wait_for(lambda: self.requested_model != self.active_model
-                                      or (self.camera is not None and any(self.viewers.values())))
-                requested = self.requested_model
-                profiles = [name for name, count in self.viewers.items() if count]
-
-            if requested != self.active_model:
-                annotations = []
-                last_inference = 0
-                self.change_model(requested)
-                continue
-
-            try:
-                request_obj = self.next_request()
-                if request_obj is None:
-                    annotations = []
-                    continue
-                try:
-                    frame = cv2.cvtColor(request_obj.make_array("main"), cv2.COLOR_RGB2BGR)
-                    metadata = request_obj.get_metadata()
-                finally:
-                    request_obj.release()
-            except Exception:
-                app.logger.exception("Camera capture failed")
-                time.sleep(0.5)
-                continue
-
-            now = time.monotonic()
-            if self.active_model is not None:
-                try:
-                    result = detection_boxes(frame, metadata, self.imx500, self.camera, self.active_model)
-                    if result is not None:
-                        annotations = result
-                        last_inference = now
-                except Exception:
-                    if now - last_error >= 5:
-                        app.logger.exception("Object detection failed")
-                        last_error = now
-
-            tof, received_at = coprocessor.tof_snapshot()
-            crop = metadata.get("ScalerCrop")
-            zones = []
-            if tof and received_at is not None and crop and tof["state"] == "ranging":
-                age = tof["age_ms"]
-                if 0 <= age and age / 1000 + now - received_at <= 0.28:
-                    zones = project_zones(tof["distances_mm"], crop)
-            height, width = frame.shape[:2]
-            boxes = []
-            if now - last_inference <= 0.3:
-                for x, y, right, bottom, label in annotations:
-                    bounds = (x / width, y / height, right / width, bottom / height)
-                    # Keep the range and its detection close in time.
-                    distance = distance_for_box(bounds, zones) if now - last_inference <= 0.12 else None
-                    boxes.append(dict(bounds=bounds, label=label, mm=distance))
-
-            encoded = {}
-            for profile in profiles:
-                if profile == "compact":
-                    scaled = cv2.resize(frame, CAMERA_STREAM_SIZES["compact"], interpolation=cv2.INTER_AREA)
-                    ok, jpeg = cv2.imencode(".jpg", scaled, [cv2.IMWRITE_JPEG_QUALITY, 83])
-                else:
-                    ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, FULL_JPEG_QUALITY])
-                if ok:
-                    image = jpeg.tobytes()
-                    encoded[profile] = (
-                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                        + str(len(image)).encode() + b"\r\n\r\n" + image + b"\r\n"
-                    )
-            with self.changed:
-                self.overlay = None if self.requested_model != self.active_model else (now, dict(zones=zones, boxes=boxes))
-                self.sequence += 1
-                for profile, part in encoded.items():
-                    self.frames[profile] = (self.sequence, part)
-                self.changed.notify_all()
-
-    def subscribe(self, profile):
-        with self.changed:
-            self.viewers[profile] += 1
-            previous = self.sequence
-            self.changed.notify_all()
-        try:
-            while True:
-                with self.changed:
-                    self.changed.wait_for(
-                        lambda: self.frames.get(profile, (0, None))[0] > previous
-                    )
-                    previous, frame = self.frames[profile]
-                yield frame
-        finally:
-            with self.changed:
-                self.viewers[profile] -= 1
-
-
-camera_stream = CameraStream()
-
-
 @app.route("/video_feed")
 def video_feed():
     profile = "compact" if request.args.get("size") == "compact" else "full"
@@ -391,7 +106,30 @@ def select_camera_model():
 @app.route("/")
 def index():
     """Render the main control page."""
-    return render_template("index.html", camera_sizes=CAMERA_STREAM_SIZES, camera_fps=CAMERA_FRAME_RATE)
+    overlays = DEFAULT_OVERLAYS.copy()
+    try:
+        saved = json.loads(OVERLAY_PREFERENCE.read_text())
+        if isinstance(saved, dict):
+            overlays.update({key: saved[key] for key in overlays if type(saved.get(key)) is bool})
+    except (OSError, ValueError):
+        pass
+    return render_template("index.html", camera_sizes=CAMERA_STREAM_SIZES,
+                           camera_fps=CAMERA_FRAME_RATE, camera_overlays=overlays)
+
+
+@app.post("/camera-overlay-settings")
+def save_camera_overlays():
+    if request.headers.get("Origin") != request.host_url.rstrip("/"):
+        return jsonify(error="Open the RoboHonk dashboard to save overlay settings."), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or any(type(data.get(key)) is not bool for key in DEFAULT_OVERLAYS):
+        return jsonify(error="Invalid overlay settings."), 400
+    try:
+        save_camera_setting(OVERLAY_PREFERENCE, json.dumps({key: data[key] for key in DEFAULT_OVERLAYS}) + "\n")
+    except OSError:
+        app.logger.exception("Could not save camera overlay settings")
+        return jsonify(error="Could not save overlay settings."), 503
+    return jsonify(saved=True)
 
 
 @app.route("/battery")
@@ -420,9 +158,10 @@ def pi_health():
     except (AttributeError, KeyError, ValueError):
         pass
 
-    uptime_seconds = memory_available_mib = memory_total_mib = disk_free_gib = None
+    boot_id = uptime_seconds = memory_available_mib = memory_total_mib = disk_free_gib = None
     try:
         uptime_seconds = int(float(Path("/proc/uptime").read_text().split()[0]))
+        boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         memory = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
         memory_available_mib = int(memory["MemAvailable"].split()[0]) // 1024
         memory_total_mib = int(memory["MemTotal"].split()[0]) // 1024
@@ -432,8 +171,79 @@ def pi_health():
     return jsonify(temperature_c=temperature_c, input_voltage=input_voltage,
                    throttle_flags=throttle_flags, sampled_at=sample.get("time"),
                    wifi=sample.get("wifi"), cpu_load=getloadavg(),
-                   uptime_seconds=uptime_seconds, memory_available_mib=memory_available_mib,
+                   boot_id=boot_id, uptime_seconds=uptime_seconds, memory_available_mib=memory_available_mib,
                    memory_total_mib=memory_total_mib, disk_free_gib=disk_free_gib)
+
+
+@app.post("/pi-power")
+def pi_power():
+    if request.headers.get("Origin") != request.host_url.rstrip("/"):
+        return jsonify(error="Open the RoboHonk dashboard to use the power controls."), 403
+    data = request.get_json(silent=True)
+    action = data.get("action") if isinstance(data, dict) else None
+    if not isinstance(action, str) or action not in POWER_ACTIONS:
+        return jsonify(error="Choose Reboot or Shut down."), 400
+    with power_lock:
+        if power_requested.is_set():
+            return jsonify(error="A Pi power action is already underway."), 409
+        power_requested.set()
+        try:
+            coprocessor.command("STOP")
+        except (CommandRejected, OSError):
+            app.logger.info("Drive stop was unavailable during Pi power request")
+        try:
+            run(["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "--no-block", POWER_ACTIONS[action]],
+                check=True, capture_output=True, timeout=5)
+        except (OSError, SubprocessError) as error:
+            power_requested.clear()
+            app.logger.error("Could not request Pi %s: %s %r", action, error, getattr(error, "stderr", None))
+            return jsonify(error="The Pi could not start that power action."), 503
+    return jsonify(accepted=True), 202
+
+
+def read_backup_state(filename):
+    try:
+        return json.loads((BACKUP_STATE / filename).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+@app.get("/pi-backup")
+def pi_backup_status():
+    ready = credentials_ready()
+    job = read_backup_state("job.json")
+    success = read_backup_state("last-success.json")
+    running = False
+    if ready:
+        try:
+            result = run(["/usr/bin/systemctl", "is-active", BACKUP_SERVICE],
+                         capture_output=True, text=True, timeout=2)
+            running = result.stdout.strip() in {"active", "activating", "reloading"}
+        except (OSError, SubprocessError):
+            app.logger.warning("Could not check the backup service")
+    if running and job.get("phase") != "running":
+        job = dict(phase="running", message="Starting backup…")
+    elif not running and job.get("phase") == "running":
+        job = dict(phase="error", message="The last backup was interrupted.")
+    return jsonify(configured=ready, job=job, last_backup=success)
+
+
+@app.post("/pi-backup")
+def start_pi_backup():
+    if request.headers.get("Origin") != request.host_url.rstrip("/") or not request.is_json:
+        return jsonify(error="Open the RoboHonk dashboard to start a backup."), 403
+    if not credentials_ready():
+        return jsonify(error="Set up the NAS credentials on the Pi first."), 409
+    with power_lock:
+        if power_requested.is_set():
+            return jsonify(error="A Pi power action is underway."), 409
+        try:
+            run(["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "--no-block", "start", BACKUP_SERVICE],
+                check=True, capture_output=True, timeout=5)
+        except (OSError, SubprocessError) as error:
+            app.logger.error("Could not start SD backup: %s %r", error, getattr(error, "stderr", None))
+            return jsonify(error="The Pi could not start the backup service."), 503
+    return jsonify(accepted=True), 202
 
 
 @app.get("/coprocessor")
@@ -486,6 +296,8 @@ def control_motors():
     if not isinstance(data, dict):
         return jsonify(error="Expected a drive command."), 400
     action = data.get("action")
+    if power_requested.is_set() and action not in ("stop", "release_turn"):
+        return jsonify(error="A Pi power action is underway."), 409
     try:
         if action in ("stop", "release_turn"):
             coprocessor.command("STOP")

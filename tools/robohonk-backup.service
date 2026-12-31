@@ -1,0 +1,12 @@
+[Unit]
+Description=Build a flashable RoboHonk SD card backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/robohonk/backup_sd.py
+PrivateMounts=yes
+RuntimeDirectory=robohonk-backup
+StateDirectory=robohonk-backup
+UMask=0077
+TimeoutStartSec=4h

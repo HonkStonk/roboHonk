@@ -64,12 +64,15 @@ encoder counts per revolution, and track width.
 ### Camera detection models
 
 The camera card can switch among installed IMX500 object-detection models.
-MobileNet SSD v2 starts by default. NanoDet Plus comes from the Raspberry Pi
-model package. YOLO11n is offered when the official
-\`imx500_network_yolo11n_pp.rpk\` is present in \`/usr/share/imx500-models/\` or
-\`~/.local/share/robohonk/models/\`. The model stays on the AI Camera. The
-first upload of a new network can take tens of seconds. The picker shows
-camera-reported upload progress when available, followed by camera startup.
+The first startup uses MobileNet SSD v2. After a successful switch, RoboHonk
+saves the choice in `~/.config/robohonk/camera-model` (or under
+`$XDG_CONFIG_HOME`) and loads it after reboot. NanoDet Plus comes from the
+Raspberry Pi model package. YOLO11n is offered when the official
+`imx500_network_yolo11n_pp.rpk` is present in `/usr/share/imx500-models/` or
+`~/.local/share/robohonk/models/`. Video pauses while the sensor powers down,
+loads the network, and starts streaming again. The picker shows camera-reported
+upload progress when available. If a model fails to load, RoboHonk tries to
+restore the prior model and can fall back to video without detections.
 
 The app reads model-specific label and box metadata, then passes normalized
 corner coordinates to Picamera2 for projection into the camera image. Its
@@ -77,6 +80,7 @@ confidence threshold is 0.5. The dashboard draws optional box and range
 overlays over either stream size without encoding separate video feeds.
 
 Use **Boxes** for class labels and **ToF** for the projected 4×4 range grid.
+The dashboard saves both selections on the Pi and restores them on reboot.
 With both enabled, a box receives an approximate distance when recent
 overlapping zones provide a consistent result. The grid uses nominal lens
 angles and the camera crop, assuming parallel optical axes. It has not been
@@ -89,6 +93,60 @@ health button opens a summary with power and thermal flags, Wi-Fi, load, memory,
 storage, and uptime. The `tools/robohonk-health.service` user service samples
 power and Wi-Fi about every 20 seconds and writes a rotating log at
 `~/.local/state/robohonk/health.jsonl` with resource counters and local HTTP timing.
+
+**Pi health** also has **Reboot Pi** and **Shut down Pi** controls. Each asks
+for confirmation. The dashboard service account needs passwordless sudo
+permission for `/usr/bin/systemctl --no-block reboot` and
+`/usr/bin/systemctl --no-block poweroff`.
+
+The Pi's IMX500 driver can leave processes stuck in the kernel after a crash.
+On the robot's Raspberry Pi, the systemd drop-ins in `tools/` give normal
+reboots 150 seconds before falling back to forced reboot and enable the
+hardware watchdog to recover if systemd itself stalls. Install them on a
+dedicated Raspberry Pi with `/dev/watchdog0` from the repository root.
+
+```sh
+sudo install -D -m 0644 tools/robohonk-reboot-timeout.conf /etc/systemd/system/reboot.target.d/robohonk-reboot-timeout.conf
+sudo install -D -m 0644 tools/robohonk-watchdog.conf /etc/systemd/system.conf.d/robohonk-watchdog.conf
+sudo systemctl daemon-reexec
+```
+
+### SD card backup and restore
+
+Open **Pi health** and select **Back up now**. The Pi builds a flashable
+`.img` on `//192.168.1.196/HonkServer/Backup/robopi`, checks its filesystems,
+and shows copy progress and the last successful backup. Each image has the logical size of the
+original card, about 32 GB on this Pi. The job copies live files into fresh
+filesystems and makes a second pass for changes. Avoid upgrades or writing
+important application data while the copy runs.
+New image filenames show the backup start time in the Pi's local timezone
+with its UTC offset. The dashboard's last backup time shows when it finished.
+
+On Windows, open **Restore from image** for the selected image's path under
+`Y:\Backup\robopi`. You can also browse that folder directly if the Pi is
+offline. In Raspberry Pi Imager, choose **Use custom** and write the image to
+a spare SD card with at least the original card's capacity in bytes.
+
+Install the root-owned backup helper and service from the repository root.
+The Pi needs `cifs-utils`, `rsync`, `dosfstools`, and `e2fsprogs`. The app
+account needs passwordless sudo for
+`/usr/bin/systemctl --no-block start robohonk-backup.service`.
+
+```sh
+sudo install -D -m 0644 tools/backup_sd.py /usr/local/lib/robohonk/backup_sd.py
+sudo install -D -m 0644 tools/robohonk-backup.service /etc/systemd/system/robohonk-backup.service
+sudo systemctl daemon-reload
+sudo install -d -m 0755 /etc/robohonk
+sudo touch /etc/robohonk/backup-smb.credentials
+sudo chown root:root /etc/robohonk/backup-smb.credentials
+sudo chmod 600 /etc/robohonk/backup-smb.credentials
+sudoedit /etc/robohonk/backup-smb.credentials
+```
+
+In the credentials file, put `username=...` and `password=...` on separate
+lines. Add `domain=...` only if the NAS requires it. Give the backup account
+access to the NAS backup folder. The credentials file is excluded from new
+images. Re-enter it on a restored card to enable future backups.
 
 ### Build on another Pi
 

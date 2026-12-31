@@ -3,6 +3,8 @@
 const byId = id => document.getElementById(id);
 const pinout = byId("pinout");
 const piHealth = byId("pi-health-dialog");
+let piBootId;
+let piPowerAction;
 
 async function fetchJSON(url, options) {
     const response = await fetch(url, { cache: "no-store", ...options });
@@ -73,7 +75,13 @@ function renderPiHealth(data = {}) {
 
 async function updatePiHealth() {
     try {
-        renderPiHealth(await fetchJSON("/pi-health"));
+        const health = await fetchJSON("/pi-health");
+        if (piPowerAction === "reboot" && piBootId && health.boot_id && piBootId !== health.boot_id) {
+            window.location.reload();
+            return;
+        }
+        piBootId = health.boot_id;
+        renderPiHealth(health);
     } catch {
         renderPiHealth();
     }
@@ -85,6 +93,12 @@ setInterval(updatePiHealth, 5000);
 const stream = byId("stream");
 const compactStream = matchMedia("(pointer: coarse)").matches;
 const streamMode = byId("stream-mode");
+
+function connectStream() {
+    if (stream.dataset.src) {
+        stream.src = stream.dataset.src + (compactStream ? "?size=compact" : "");
+    }
+}
 
 function showStream() {
     const height = stream.naturalHeight || (compactStream ? stream.dataset.compactHeight : stream.dataset.fullHeight);
@@ -98,10 +112,9 @@ stream.addEventListener("error", () => {
     streamMode.textContent = "";
     byId("stream-status").textContent = "Unavailable";
     delete byId("stream-status").dataset.live;
+    setTimeout(connectStream, 2000);
 });
-if (stream.dataset.src) {
-    stream.src = stream.dataset.src + (compactStream ? "?size=compact" : "");
-}
+connectStream();
 
 const cameraModel = byId("camera-model");
 const cameraModelStatus = byId("camera-model-status");
@@ -164,7 +177,23 @@ async function pollCameraOverlay() {
         setTimeout(pollCameraOverlay, 125);
     }
 }
-for (const toggle of [showBoxes, showTof]) toggle.addEventListener("change", drawOverlay);
+const overlayFeedback = byId("camera-overlay-feedback");
+let overlaySave = Promise.resolve();
+for (const toggle of [showBoxes, showTof]) {
+    toggle.addEventListener("change", () => {
+        drawOverlay();
+        const settings = { boxes: showBoxes.checked, tof: showTof.checked };
+        overlaySave = overlaySave.then(async () => {
+            try {
+                await post("/camera-overlay-settings", settings);
+                overlayFeedback.hidden = true;
+            } catch {
+                overlayFeedback.textContent = "Could not save overlay settings.";
+                overlayFeedback.hidden = false;
+            }
+        });
+    });
+}
 stream.addEventListener("error", drawOverlay);
 pollCameraOverlay();
 
@@ -177,7 +206,7 @@ function showCameraModelMessage(message, loading = false, progress = null) {
 }
 
 function renderCameraModel(state) {
-    const loading = state.active !== state.requested;
+    const loading = state.loading;
     if (!cameraModel.options.length) {
         cameraModel.add(new Option("No active model", "", false, false));
         cameraModel.options[0].disabled = true;
@@ -186,7 +215,7 @@ function renderCameraModel(state) {
         }
     }
     cameraModel.value = state.requested || "";
-    cameraModel.disabled = loading || cameraModel.options.length < 2;
+    cameraModel.disabled = loading || state.available === false || cameraModel.options.length < 2;
     loadingModel = loading;
     if (loading) {
         overlay = {};
@@ -194,7 +223,7 @@ function renderCameraModel(state) {
         const percent = state.progress;
         const message = percent === 100 ? "Starting camera…" :
             Number.isFinite(percent) ? `Uploading model · ${percent}%` : "Preparing model…";
-        showCameraModelMessage(message, true, percent);
+        showCameraModelMessage(state.error || message, !state.error, percent);
     } else {
         showCameraModelMessage(state.error);
     }
@@ -420,7 +449,100 @@ byId("open-pi-health").addEventListener("click", () => {
     clearKeys();
     piHealth.showModal();
     updatePiHealth();
+    pollPiBackup();
 });
+
+const backupStart = byId("pi-backup-start");
+const backupMessage = byId("pi-backup-status");
+const backupProgress = byId("pi-backup-progress");
+const backupImages = byId("pi-backup-image");
+const backupPath = byId("pi-backup-path");
+const windowsBackupFolder = backupPath.value;
+let backupPoll;
+let startingBackup = false;
+
+function showBackupMessage(message, running = false, percent = null) {
+    backupMessage.textContent = running && Number.isFinite(percent) ? `${message} ${percent}%` : message || "";
+    backupMessage.hidden = !message;
+    backupProgress.hidden = !running;
+    if (Number.isFinite(percent)) backupProgress.value = percent;
+    else backupProgress.removeAttribute("value");
+}
+
+function showBackupPath() {
+    backupPath.value = backupImages.value ? windowsBackupFolder + "\\" + backupImages.value : windowsBackupFolder;
+}
+
+backupImages.addEventListener("change", showBackupPath);
+backupPath.addEventListener("focus", () => backupPath.select());
+
+async function pollPiBackup() {
+    clearTimeout(backupPoll);
+    if (!piHealth.open || startingBackup) return;
+    try {
+        const { configured, job, last_backup: last } = await fetchJSON("/pi-backup");
+        if (startingBackup) return;
+        const date = byId("pi-backup-last");
+        date.textContent = last.completed_at ? new Date(last.completed_at).toLocaleString() : "Never";
+        date.dateTime = last.completed_at || "";
+        const images = last.images || [];
+        if (images.join("\n") !== Array.from(backupImages.options, option => option.value).join("\n")) {
+            const selected = backupImages.value;
+            backupImages.replaceChildren(...images.map(image => new Option(image, image)));
+            if (images.includes(selected)) backupImages.value = selected;
+            byId("pi-backup-images").hidden = !images.length;
+            showBackupPath();
+        }
+        backupStart.disabled = !configured || job.phase === "running";
+        showBackupMessage(configured ? job.message : "NAS credentials need to be set up on the Pi.",
+            job.phase === "running", job.percent);
+    } catch {
+        backupStart.disabled = true;
+        showBackupMessage("Backup status unavailable.");
+    } finally {
+        if (piHealth.open) backupPoll = setTimeout(pollPiBackup, 3000);
+    }
+}
+
+backupStart.addEventListener("click", async () => {
+    startingBackup = true;
+    backupStart.disabled = true;
+    showBackupMessage("Starting backup…", true);
+    try {
+        await post("/pi-backup", {});
+    } catch (error) {
+        showBackupMessage(error.message);
+    } finally {
+        startingBackup = false;
+        clearTimeout(backupPoll);
+        backupPoll = setTimeout(pollPiBackup, 2000);
+    }
+});
+
+const piPowerButtons = piHealth.querySelectorAll("[data-pi-power]");
+const piPowerStatus = byId("pi-power-status");
+for (const button of piPowerButtons) {
+    button.addEventListener("click", async () => {
+        const action = button.dataset.piPower;
+        const rebooting = action === "reboot";
+        const confirmMessage = rebooting ? "Reboot the Pi now?" :
+            "Shut down the Pi now? You’ll need to power it on again at the robot.";
+        if (piPowerAction || !window.confirm(confirmMessage)) return;
+        piPowerAction = action;
+        for (const control of piPowerButtons) control.disabled = true;
+        piPowerStatus.hidden = false;
+        piPowerStatus.textContent = rebooting ? "Requesting reboot…" : "Requesting shutdown…";
+        try {
+            await post("/pi-power", { action });
+            piPowerStatus.textContent = rebooting ? "Reboot requested. Waiting for the Pi to return…" :
+                "Shutdown requested. The dashboard will disconnect.";
+        } catch (error) {
+            piPowerStatus.textContent = error.message;
+            piPowerAction = undefined;
+            for (const control of piPowerButtons) control.disabled = false;
+        }
+    });
+}
 
 document.addEventListener("keydown", event => {
     if (pinout?.open || piHealth.open || event.altKey || event.ctrlKey || event.metaKey ||
