@@ -1,0 +1,126 @@
+{% macro net(style, label) -%}
+    <span class="pin-net net-{{ style }}">{{ label }}</span>
+{%- endmacro %}
+
+{% set esp_left = [
+    ('5V', '', ''), ('GND', 'ground', 'GND'), ('3V3', 'logic', 'ESP 3V3'),
+    ('GPIO1', 'sda', 'I²C SDA'), ('GPIO2', 'scl', 'I²C SCL'), ('GPIO3', 'int', 'TOF INT'),
+    ('GPIO4', 'right', 'RIGHT PWM'), ('GPIO5', 'left', 'LEFT PWM'), ('GPIO6', '', '')
+] %}
+{% set esp_right = [
+    ('TX', '', ''), ('RX', '', ''), ('GPIO13', '', ''), ('GPIO12', '', ''), ('GPIO11', '', ''),
+    ('GPIO10', 'right', 'RIGHT B'), ('GPIO9', 'right', 'RIGHT A'),
+    ('GPIO8', 'left', 'LEFT B'), ('GPIO7', 'left', 'LEFT A')
+] %}
+
+<div class="pinout-body">
+    <div class="pinout-grid">
+        <section class="pin-card pin-esp" aria-labelledby="esp-pinout-heading">
+            <h3 id="esp-pinout-heading">ESP32-S3-Zero</h3>
+            <p class="pin-caption">Component side facing you · USB-C up</p>
+            <div class="pin-board">
+                <div class="pin-board-outline" aria-hidden="true">
+                    <span class="pin-usb">USB-C</span>
+                    <span class="pin-chip"></span>
+                </div>
+                <div class="pin-bank pin-bank-left" aria-label="Left header from top to bottom">
+                    {% for pin, style, label in esp_left %}
+                        <div class="pin-row{% if style %} net-{{ style }}{% endif %}">
+                            {% if label %}{{ net(style, label) }}{% endif %}
+                            <span class="pin-number">{{ pin }}</span><span class="pin-pad" aria-hidden="true"></span>
+                        </div>
+                    {% endfor %}
+                </div>
+                <div class="pin-bank pin-bank-right" aria-label="Right header from top to bottom">
+                    {% for pin, style, label in esp_right %}
+                        <div class="pin-row{% if style %} net-{{ style }}{% endif %}">
+                            <span class="pin-pad" aria-hidden="true"></span><span class="pin-number">{{ pin }}</span>
+                            {% if label %}{{ net(style, label) }}{% endif %}
+                        </div>
+                    {% endfor %}
+                </div>
+            </div>
+            <p class="pin-caption">{{ net('usb', 'USB DATA + POWER') }} from Pi USB-A</p>
+        </section>
+
+        <div class="pin-peripherals">
+            <section class="pin-card" aria-labelledby="tof-pinout-heading">
+                <h3 id="tof-pinout-heading">VL53L5CX ToF</h3>
+                <p class="pin-caption">On the tilt arm · I²C 0x29</p>
+                <dl class="pin-map">
+                    <dt>3V3</dt><dd>{{ net('logic', 'ESP 3V3') }}</dd>
+                    <dt>GND</dt><dd>{{ net('ground', 'GND') }}</dd>
+                    <dt>SDA</dt><dd>{{ net('sda', 'I²C SDA') }}</dd>
+                    <dt>SCL</dt><dd>{{ net('scl', 'I²C SCL') }}</dd>
+                    <dt>INT</dt><dd>{{ net('int', 'TOF INT') }} <small>Optional</small></dd>
+                    <dt>RST</dt><dd>Open</dd>
+                </dl>
+            </section>
+
+            <section class="pin-card" aria-labelledby="ina226-pinout-heading">
+                <h3 id="ina226-pinout-heading">INA226 battery monitor</h3>
+                <p class="pin-caption">Shared ESP32 I²C bus · 0x40</p>
+                <p class="pin-caption">Component side facing you · screws up · header left to right</p>
+                <dl class="pin-map">
+                    <dt>GND</dt><dd>{{ net('ground', 'GND') }}</dd>
+                    <dt>SCL</dt><dd>{{ net('scl', 'I²C SCL') }} <small>GPIO2</small></dd>
+                    <dt>SDA</dt><dd>{{ net('sda', 'I²C SDA') }} <small>GPIO1</small></dd>
+                    <dt>VCC</dt><dd>{{ net('logic', 'ESP 3V3') }}</dd>
+                </dl>
+                <div class="pin-device">
+                    <h4>Pack sense</h4>
+                    <dl class="pin-map">
+                        <dt>V−</dt><dd>{{ net('ground', 'GND') }}</dd>
+                        <dt>V+</dt><dd>{{ net('usb', 'PACK_TOP') }} <small>After the switch</small></dd>
+                        <dt>Shunt</dt><dd><small>In series between battery − and robot GND</small></dd>
+                    </dl>
+                </div>
+            </section>
+
+            <section class="pin-card" aria-labelledby="wheel-pinout-heading">
+                <h3 id="wheel-pinout-heading">Wheel harnesses</h3>
+                <p class="pin-caption">Encoder board facing you · cable down</p>
+                <div class="pin-table-wrap">
+                    <table class="pin-table">
+                        <thead><tr><th scope="col">Wire</th><th scope="col">Left wheel</th><th scope="col">Right wheel</th></tr></thead>
+                        <tbody>
+                            <tr><th scope="row"><i class="wire-white"></i> White</th><td colspan="2">Motor driver output</td></tr>
+                            <tr><th scope="row"><i class="wire-blue"></i> Blue</th><td colspan="2">{{ net('logic', 'ESP 3V3') }}</td></tr>
+                            <tr><th scope="row"><i class="wire-green"></i> Green</th><td>{{ net('left', 'LEFT B') }}</td><td>{{ net('right', 'RIGHT B') }}</td></tr>
+                            <tr><th scope="row"><i class="wire-yellow"></i> Yellow</th><td>{{ net('left', 'LEFT A') }}</td><td>{{ net('right', 'RIGHT A') }}</td></tr>
+                            <tr><th scope="row"><i class="wire-black"></i> Black</th><td colspan="2">{{ net('ground', 'GND') }}</td></tr>
+                            <tr><th scope="row"><i class="wire-red"></i> Red</th><td colspan="2">Motor driver output</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <dl class="pin-map pin-driver">
+                    <dt>Left RC input</dt><dd>{{ net('left', 'LEFT PWM') }}</dd>
+                    <dt>Right RC input</dt><dd>{{ net('right', 'RIGHT PWM') }}</dd>
+                </dl>
+                <p class="pin-caption">Share signal GND with the ESP32. Verify 3.3 V encoder logic.</p>
+            </section>
+        </div>
+
+        <section class="pin-card pin-pi" aria-labelledby="pi-pinout-heading">
+            <h3 id="pi-pinout-heading">Raspberry Pi 5</h3>
+            <p class="pin-caption">Physical header pin numbers</p>
+            <dl class="pin-map">
+                <dt>03 · GPIO2</dt><dd>{{ net('sda', 'PI SDA') }}</dd>
+                <dt>05 · GPIO3</dt><dd>{{ net('scl', 'PI SCL') }}</dd>
+                <dt>USB-A</dt><dd>{{ net('usb', 'USB DATA + POWER') }}</dd>
+                <dt>CSI</dt><dd>AI Camera ribbon</dd>
+            </dl>
+            <div class="pin-device">
+                <h4>PCA9685 · Camera tilt</h4>
+                <p>{{ net('sda', 'PI SDA') }} {{ net('scl', 'PI SCL') }}</p>
+                <p class="pin-caption">CH 4 → 5 V tilt servo. CH 5 and CH 6 are unused.</p>
+            </div>
+            <div class="pin-device">
+                <h4>ADS1115 · Battery voltage</h4>
+                <p>{{ net('sda', 'PI SDA') }} {{ net('scl', 'PI SCL') }}</p>
+                <p class="pin-caption">A0 ← pack voltage divider.</p>
+            </div>
+        </section>
+    </div>
+
+</div>

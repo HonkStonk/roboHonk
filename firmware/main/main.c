@@ -8,6 +8,7 @@
 #include "esp_check.h"
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
+#include "ina226.h"
 #include "motion.h"
 #include "tof.h"
 
@@ -57,6 +58,9 @@ static void handle_command(const char *line)
         length = motion_command(line, response, sizeof(response));
         if (!length) {
             length = tof_command(line, response, sizeof(response));
+        }
+        if (!length) {
+            length = ina226_command(line, response, sizeof(response));
         }
         if (!length) {
             return;

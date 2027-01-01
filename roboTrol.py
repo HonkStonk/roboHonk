@@ -1,3 +1,4 @@
+from collections import deque
 from pathlib import Path
 import json
 from os import getloadavg
@@ -6,6 +7,7 @@ from subprocess import SubprocessError, run
 from threading import Event, Lock, Thread
 
 from flask import Flask, Response, render_template, jsonify, request
+from battery_history import BatteryHistory, MAX_SAMPLE_GAP, NOMINAL_WH
 from camera_stream import CAMERA_FRAME_RATE, CAMERA_MODEL_PREFERENCE, CAMERA_STREAM_SIZES, CameraStream, save_camera_setting
 import hwDef
 from coprocessor import CommandRejected, Coprocessor
@@ -25,7 +27,6 @@ DEFAULT_OVERLAYS = {"boxes": True, "tof": False}
 coprocessor = Coprocessor(hwDef.motorMapping)
 camera_stream = CameraStream(coprocessor.tof_snapshot)
 
-bat = packSensor()
 servos = ServoController()
 
 # Camera position state
@@ -39,33 +40,63 @@ DRIVE_RATES = {
     "left": (-282, 282),
     "right": (282, -282),
 }
+DRIVE_SPEEDS = {"slow": 250, "normal": 360, "fast": 450}
 
 BATTERY_SAMPLE_INTERVAL = 1.0
 BATTERY_FILTER_ALPHA = 0.3
+BATTERY_HISTORY_SECONDS = 300
+battery_history = deque(maxlen=int(BATTERY_HISTORY_SECONDS / BATTERY_SAMPLE_INTERVAL))
+battery_lock = Lock()
 battery_reading = None
 
 
+def read_battery(adc_voltage):
+    sample = coprocessor.battery_snapshot()
+    if sample is not None and sample["bus_voltage"] is not None:
+        voltage = sample["bus_voltage"]
+        current = None
+        if not sample["shunt_saturated"]:
+            current = sample["shunt_microvolts"] * 1e-6 / hwDef.ina226ShuntOhms
+        return voltage, current, "ina226"
+    return adc_voltage, None, "ads1115" if adc_voltage is not None else None
+
+
 def sample_battery():
-    """Keep the latest filtered voltage and its derived percentage ready for requests."""
     global battery_reading
-    filtered_voltage = None
+    adc = None
+    adc_voltage = None
+    previous_error = None
+    pack_history = BatteryHistory()
     while True:
         try:
-            voltage = bat.getPackVoltage()
-        except OSError as error:
-            app.logger.warning("Battery ADC read failed: %s", error)
+            if adc is None:
+                adc = packSensor()
+            voltage = adc.getPackVoltage()
+        except (OSError, ValueError, RuntimeError) as error:
+            if str(error) != previous_error:
+                app.logger.warning("Battery ADC read failed: %s", error)
+            previous_error = str(error)
+            adc_voltage = None
         else:
-            if filtered_voltage is None:
-                filtered_voltage = voltage
+            previous_error = None
+            if adc_voltage is None:
+                adc_voltage = voltage
             else:
-                filtered_voltage = (
+                adc_voltage = (
                     BATTERY_FILTER_ALPHA * voltage
-                    + (1 - BATTERY_FILTER_ALPHA) * filtered_voltage
+                    + (1 - BATTERY_FILTER_ALPHA) * adc_voltage
                 )
-            battery_reading = {
-                "battery_percentage": bat.getPackSOC(filtered_voltage),
-                "battery_voltage": filtered_voltage,
-            }
+
+        voltage, current, source = read_battery(adc_voltage)
+        now = time.monotonic()
+        power = voltage * current if current is not None else None
+        estimates = pack_history.observe(now, time.time(), voltage, current)
+        reading = dict(battery_voltage=voltage,
+                       battery_current=current, battery_power=power, source=source,
+                       nominal_wh=NOMINAL_WH, nominal_ah=hwDef.batPackCapacityAh, **estimates)
+        with battery_lock:
+            battery_reading = reading
+            battery_history.append((now, voltage, current, power))
         time.sleep(BATTERY_SAMPLE_INTERVAL)
 
 
@@ -134,10 +165,17 @@ def save_camera_overlays():
 
 @app.route("/battery")
 def battery_status():
-    """Return the cached battery reading without waiting on the ADC."""
-    reading = battery_reading
-    if reading is None:
-        return jsonify({"error": "Battery reading unavailable"}), 503
+    with battery_lock:
+        reading = battery_reading
+        if request.args.get("history") == "1":
+            now = time.monotonic()
+            history = [(now - sampled_at, voltage, current, power)
+                       for sampled_at, voltage, current, power in battery_history
+                       if now - sampled_at <= BATTERY_HISTORY_SECONDS]
+            return jsonify(**(reading or {}), history=history, history_seconds=BATTERY_HISTORY_SECONDS,
+                           max_sample_gap=MAX_SAMPLE_GAP)
+    if reading is None or reading["battery_voltage"] is None:
+        return jsonify(error="Battery reading unavailable"), 503
     return jsonify(reading)
 
 
@@ -307,8 +345,13 @@ def control_motors():
                 return jsonify(error="Send two signed wheel targets from -100 to 100 ticks."), 400
             coprocessor.command("MOVE", *targets)
         elif isinstance(action, str) and action in DRIVE_RATES:
+            speed = data.get("speed", "normal")
+            if not isinstance(speed, str) or speed not in DRIVE_SPEEDS:
+                return jsonify(error="Choose Slow, Normal, or Fast."), 400
+            rates = (round(rate * DRIVE_SPEEDS[speed] / DRIVE_SPEEDS["normal"])
+                     for rate in DRIVE_RATES[action])
             held = data.get("hold") is True
-            coprocessor.command("DRIVE", *DRIVE_RATES[action], 300 if held else 220,
+            coprocessor.command("DRIVE", *rates, 300 if held else 240,
                                 int(held and data.get("renew") is True))
         else:
             return jsonify(error="Unknown drive command."), 400

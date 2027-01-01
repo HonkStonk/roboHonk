@@ -16,13 +16,14 @@
 #define PWM_BITS 14
 #define MAX_OFFSET_US 190
 #define MAX_JOG_MS 120
-#define MAX_DRIVE_OFFSET_US 210
+#define MAX_DRIVE_OFFSET_US 260
 #define MAX_DRIVE_RATE 450
 #define DRIVE_LEASE_MIN_MS 80
 #define DRIVE_LEASE_MAX_MS 320
 #define DRIVE_COOLDOWN_US 90000
 #define DRIVE_SPEED_SAMPLE_US 50000
-#define DRIVE_STALL_US 350000
+#define DRIVE_STALL_US 600000
+#define DRIVE_SLEW_US_PER_SEC 1250
 #define MAX_TARGET_TICKS 100
 #define COOLDOWN_US 350000
 #define STALL_US 330000
@@ -51,9 +52,11 @@ typedef struct {
     int speed_sample_ticks;
     int projected_coast;
     int measured_rate;
+    int drive_effort;
     int64_t speed_sample_at;
     int64_t powered_at;
     int64_t last_progress;
+    int64_t drive_update_at;
     int64_t settle_until;
     bool done;
 } wheel_t;
@@ -165,13 +168,17 @@ static void update_drive(int64_t now)
             return;
         }
         int64_t elapsed = now - wheel->speed_sample_at;
-        if (elapsed < DRIVE_SPEED_SAMPLE_US) {
+        int64_t effort_elapsed = now - wheel->drive_update_at;
+        if (effort_elapsed < PWM_PERIOD_US) {
             continue;
         }
-        int instant = (int)((int64_t)(progress[i] - wheel->speed_sample_ticks) * 1000000 / elapsed);
-        wheel->measured_rate = (wheel->measured_rate + instant) / 2;
-        wheel->speed_sample_at = now;
-        wheel->speed_sample_ticks = progress[i];
+        wheel->drive_update_at = now;
+        if (elapsed >= DRIVE_SPEED_SAMPLE_US) {
+            int instant = (int)((int64_t)(progress[i] - wheel->speed_sample_ticks) * 1000000 / elapsed);
+            wheel->measured_rate = (wheel->measured_rate + instant) / 2;
+            wheel->speed_sample_at = now;
+            wheel->speed_sample_ticks = progress[i];
+        }
 
         int rate = abs(wheel->target);
         int effort = wheel_feedforward(i, direction);
@@ -186,10 +193,16 @@ static void update_drive(int64_t now)
             if (balance > 38) balance = 38;
             if (balance < -38) balance = -38;
         }
-        int offset = effort + (rate - 300) / 8 + (rate - wheel->measured_rate) / 7 + balance;
-        if (offset > MAX_DRIVE_OFFSET_US) offset = MAX_DRIVE_OFFSET_US;
+        int64_t no_progress = now - wheel->last_progress;
+        int assist = no_progress > 120000 ? (int)((no_progress - 120000) / 2800) : 0;
+        int offset = effort + (rate - 300) / 8 + (rate - wheel->measured_rate) / 7 + balance + assist;
+        int max_offset = rate > 360 || assist ? MAX_DRIVE_OFFSET_US : 210;
+        if (offset > max_offset) offset = max_offset;
         if (offset < 75) offset = 75;
-        set_pulse(wheel->channel, direction * wheel->motor_sign * offset);
+        // Limit the rise to one frame's worth of effort even after a late callback.
+        int ramp_limit = wheel->drive_effort + DRIVE_SLEW_US_PER_SEC * PWM_PERIOD_US / 1000000;
+        wheel->drive_effort = offset < ramp_limit ? offset : ramp_limit;
+        set_pulse(wheel->channel, direction * wheel->motor_sign * wheel->drive_effort);
     }
 }
 
@@ -268,8 +281,8 @@ static void update_motion(void *arg)
             int floor = wheel_feedforward(i, direction);
             int offset = floor + (remaining > 22 ? 12 : (int)remaining / 2);
             offset += (int)((now - wheel->last_progress) / 5500);
-            if (offset > MAX_DRIVE_OFFSET_US) {
-                offset = MAX_DRIVE_OFFSET_US;
+            if (offset > 210) {
+                offset = 210;
             }
             int ramp = floor - 18 + (int)((now - wheel->powered_at) / 1700);
             if (ramp < offset) {
@@ -362,6 +375,8 @@ int motion_command(const char *line, char *response, size_t size)
                 for (int i = 0; i < 2; ++i) {
                     wheels[i].start = snapshot[i].ticks;
                     wheels[i].best = wheels[i].speed_sample_ticks = wheels[i].measured_rate = 0;
+                    wheels[i].drive_effort = 0;
+                    wheels[i].drive_update_at = now - PWM_PERIOD_US;
                     wheels[i].last_progress = now;
                     wheels[i].speed_sample_at = now - DRIVE_SPEED_SAMPLE_US;
                 }

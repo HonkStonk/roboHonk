@@ -3,8 +3,10 @@
 const byId = id => document.getElementById(id);
 const pinout = byId("pinout");
 const piHealth = byId("pi-health-dialog");
+const batteryDialog = byId("battery-dialog");
 let piBootId;
 let piPowerAction;
+let batteryPending = false;
 
 async function fetchJSON(url, options) {
     const response = await fetch(url, { cache: "no-store", ...options });
@@ -21,22 +23,146 @@ function post(url, data) {
     });
 }
 
+function batteryNumber(value, places, unit, signed = false) {
+    if (!Number.isFinite(value)) return "—";
+    const formatted = value.toFixed(places);
+    if (Number(formatted) === 0) return (0).toFixed(places) + unit;
+    return (signed && value > 0 ? "+" : "") + formatted.replace("-", "−") + unit;
+}
+
+function drawBatteryChart(canvas, data, column, places, minimumRange, showZero) {
+    const { width, height } = canvas.getBoundingClientRect();
+    if (!width || !height) return;
+    const scale = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(scale, scale);
+    const style = getComputedStyle(canvas);
+    const muted = style.getPropertyValue("--muted");
+    const values = data.history.map(sample => sample[column]).filter(Number.isFinite);
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.fillStyle = muted;
+    if (!values.length) {
+        ctx.fillText("Waiting for samples", 4, height / 2);
+        return;
+    }
+    if (showZero) values.push(0);
+    const low = Math.min(...values);
+    const high = Math.max(...values);
+    const padding = Math.max(minimumRange - (high - low), (high - low) * 0.1) / 2;
+    const top = 9;
+    const bottom = height - 9;
+    const left = 43;
+    const right = width - 5;
+    const y = value => bottom - (value - low + padding) / (high - low + 2 * padding) * (bottom - top);
+    const mid = showZero ? 0 : (low + high) / 2;
+    [top, y(mid), bottom].forEach((lineY, index) => {
+        ctx.textBaseline = "middle";
+        const label = [high + padding, mid, low - padding][index];
+        if (index !== 1 || (lineY - top > 11 && bottom - lineY > 11)) {
+            ctx.fillText(batteryNumber(label, places, ""), 0, lineY);
+        }
+        ctx.beginPath();
+        ctx.strokeStyle = showZero && index === 1 ? muted : style.getPropertyValue("--border");
+        ctx.moveTo(left, lineY);
+        ctx.lineTo(right, lineY);
+        ctx.stroke();
+    });
+    ctx.beginPath();
+    ctx.strokeStyle = style.getPropertyValue("--accent");
+    ctx.lineWidth = 1.7;
+    let previousAge = null;
+    let latestPoint = null;
+    for (const sample of data.history) {
+        const age = sample[0];
+        const value = sample[column];
+        if (!Number.isFinite(value)) {
+            previousAge = null;
+            continue;
+        }
+        const x = right - age / data.history_seconds * (right - left);
+        const pointY = y(value);
+        if (previousAge === null || previousAge - age > data.max_sample_gap) ctx.moveTo(x, pointY);
+        else ctx.lineTo(x, pointY);
+        previousAge = age;
+        latestPoint = [x, pointY];
+    }
+    ctx.stroke();
+    if (latestPoint) {
+        ctx.beginPath();
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.arc(...latestPoint, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+    }
+}
+
+function renderBattery(data = {}) {
+    const percentage = data.battery_percentage;
+    const voltage = batteryNumber(data.battery_voltage, 2, " V");
+    const current = batteryNumber(data.battery_current, 2, " A", true);
+    const power = batteryNumber(data.battery_power, 1, " W", true);
+    const remaining = batteryNumber(data.remaining_wh, 1, " Wh");
+    const source = data.source === "ina226" ? "INA226"
+        : data.source === "ads1115" ? "ADS1115 · voltage only" : "Battery reading unavailable";
+    const powerText = Number.isFinite(data.battery_power)
+        ? (Number(data.battery_power.toFixed(1)) === 0 ? "Near zero net power"
+            : data.battery_power > 0 ? "Net charging" : "Discharging") : "";
+    const details = [source, powerText].filter(Boolean).join(" · ");
+    const values = [voltage, current, power, remaining].filter(value => value !== "—");
+    const status = Number.isFinite(percentage) ? batteryNumber(percentage, 1, "%") : "Unavailable";
+    byId("battery-reading").textContent = status;
+    byId("battery-voltage").textContent = values.join("\u2002\u2002");
+    byId("battery-level").style.width = (percentage ?? 0) + "%";
+    byId("battery").title = details + " · Open battery details";
+    byId("battery").setAttribute("aria-label", ["Battery details", status, ...values].join(", "));
+    if (!batteryDialog.open) return;
+    byId("battery-source").textContent = details;
+    byId("battery-detail-voltage").textContent = voltage;
+    byId("battery-detail-current").textContent = current;
+    byId("battery-detail-power").textContent = power;
+    byId("battery-detail-remaining").textContent = remaining;
+    byId("battery-detail-capacity").textContent = Number.isFinite(data.nominal_wh)
+        ? batteryNumber(data.nominal_wh, 1, " Wh") + " · " + batteryNumber(data.nominal_ah, 1, " Ah") : "—";
+    byId("battery-detail-net").textContent = batteryNumber(data.net_wh, 3, " Wh", true);
+    const formatEnergy = (wh, ah) => Number.isFinite(wh)
+        ? `${batteryNumber(wh, 2, " Wh")} · ${batteryNumber(ah, 3, " Ah")}` : "—";
+    byId("battery-estimate").textContent = data.battery_estimate === "rest_and_current"
+        ? "Charge estimate tracks measured current from the last stable, low-current voltage."
+        : "Charge estimate uses pack voltage until a stable, low-current reading is available.";
+    byId("battery-day-charge").textContent = formatEnergy(data.last_24h?.charged_wh, data.last_24h?.charged_ah);
+    byId("battery-day-discharge").textContent = formatEnergy(data.last_24h?.discharged_wh, data.last_24h?.discharged_ah);
+    byId("battery-total-charge").textContent = formatEnergy(data.lifetime?.charged_wh, data.lifetime?.charged_ah);
+    byId("battery-total-discharge").textContent = formatEnergy(data.lifetime?.discharged_wh, data.lifetime?.discharged_ah);
+    byId("battery-day-voltage").textContent = Number.isFinite(data.min_voltage_24h)
+        ? `${batteryNumber(data.min_voltage_24h, 2, "")}–${batteryNumber(data.max_voltage_24h, 2, " V")}` : "—";
+    byId("battery-learned-capacity").textContent = Number.isFinite(data.capacity_ah)
+        ? `≈ ${batteryNumber(data.capacity_wh, 1, " Wh")} · ${batteryNumber(data.capacity_ah, 2, " Ah")}` : "Collecting data";
+    byId("battery-learning").textContent = data.history_logging === false
+        ? "Battery history could not be saved."
+        : data.capacity_windows
+            ? `Provisional capacity from ${data.capacity_windows} logged interval${data.capacity_windows === 1 ? "" : "s"}.`
+            : "Capacity learning needs a meaningful charge change between stable, low-current readings.";
+    const history = data.history ? data : { history: [] };
+    drawBatteryChart(byId("battery-chart-voltage"), history, 1, 2, 0.20, false);
+    drawBatteryChart(byId("battery-chart-current"), history, 2, 2, 0.20, true);
+    drawBatteryChart(byId("battery-chart-power"), history, 3, 1, 2, true);
+}
+
 async function updateBattery() {
+    if (batteryPending) return;
+    batteryPending = true;
     try {
-        const data = await fetchJSON("/battery");
-        const percentage = data.battery_percentage;
-        byId("battery-reading").textContent = percentage.toFixed(1) + "%";
-        byId("battery-voltage").textContent = "(" + data.battery_voltage.toFixed(2) + "V)";
-        byId("battery-level").style.width = Math.max(0, Math.min(100, percentage)) + "%";
+        renderBattery(await fetchJSON(batteryDialog.open ? "/battery?history=1" : "/battery"));
     } catch {
-        byId("battery-reading").textContent = "Unavailable";
-        byId("battery-voltage").textContent = "";
-        byId("battery-level").style.width = "0";
+        renderBattery();
+    } finally {
+        batteryPending = false;
     }
 }
 
 updateBattery();
-setInterval(updateBattery, 5000);
+setInterval(updateBattery, 1000);
 
 function renderPiHealth(data = {}) {
     const format = (value, places, unit = "") => Number.isFinite(value)
@@ -259,6 +385,7 @@ cameraModel.addEventListener("change", async () => {
 pollCameraModel();
 
 const driveStatus = byId("drive-status");
+const driveSpeed = byId("drive-speed");
 const driveButtons = new Map([...document.querySelectorAll("[data-drive]")]
     .map(button => [button.dataset.drive, button]));
 let driveError = "";
@@ -286,7 +413,7 @@ async function updateDrive() {
     const intent = heldDrive;
     const stopping = stopRequested || (sentDrive && (sentDrive !== intent || intent.released));
     if (stopping && !stopRequested && sentDrive === intent && intent.released) {
-        const remaining = 175 - (performance.now() - intent.startedAt);
+        const remaining = 210 - (performance.now() - intent.startedAt);
         if (remaining > 0) {
             driveTimer = setTimeout(updateDrive, remaining);
             return;
@@ -302,7 +429,7 @@ async function updateDrive() {
             await sendDrive({ action: "stop" });
         } else {
             const renew = sentDrive === intent;
-            await sendDrive({ action: intent.action, hold: true, renew });
+            await sendDrive({ action: intent.action, speed: intent.speed, hold: true, renew });
             if (!renew) intent.startedAt = performance.now();
             sentDrive = intent;
         }
@@ -327,7 +454,7 @@ function startDrive(action, owner) {
     if (heldDrive?.owner === owner && !heldDrive.released) return;
     if (heldDrive) delete driveButtons.get(heldDrive.action).dataset.active;
     driveError = "";
-    heldDrive = { action, owner, released: false, startedAt: null };
+    heldDrive = { action, owner, speed: driveSpeed.value, released: false, startedAt: null };
     driveButtons.get(action).dataset.active = "true";
     updateDrive();
 }
@@ -452,6 +579,12 @@ byId("open-pi-health").addEventListener("click", () => {
     pollPiBackup();
 });
 
+byId("battery").addEventListener("click", () => {
+    clearKeys();
+    batteryDialog.showModal();
+    updateBattery();
+});
+
 const backupStart = byId("pi-backup-start");
 const backupMessage = byId("pi-backup-status");
 const backupProgress = byId("pi-backup-progress");
@@ -545,7 +678,7 @@ for (const button of piPowerButtons) {
 }
 
 document.addEventListener("keydown", event => {
-    if (pinout?.open || piHealth.open || event.altKey || event.ctrlKey || event.metaKey ||
+    if (pinout?.open || piHealth.open || batteryDialog.open || event.altKey || event.ctrlKey || event.metaKey ||
         event.target.closest?.("input, textarea, select, [contenteditable]")) return;
 
     const key = event.key.toLowerCase();
@@ -629,6 +762,8 @@ function displayMotion(state) {
         ? (motionLabels[motion.state] || motion.state)
         : (motion ? "Wheel calibration needed" : "Coprocessor unavailable");
     driveStatus.textContent = driveError || motionMessage;
+    byId("distance-reading").textContent = Number.isFinite(motion?.distance_m)
+        ? `Trip ≈ ${motion.distance_m.toFixed(2)} m` : "";
     byId("encoder-reading").textContent = motion
         ? `Left ${motion.left_ticks} ticks · Right ${motion.right_ticks} ticks` : "";
     const tof = state.tof;

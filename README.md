@@ -1,6 +1,23 @@
 # roboHonk
 
-Place to play with a Pi robot.
+RoboHonk is a Raspberry Pi robot with a browser dashboard and an ESP32-S3
+coprocessor. Drive it with the arrow keys or touch controls, choose a speed,
+and watch the estimated trip distance from the wheel encoders.
+
+<img src="docs/images/robot.jpg" width="720" alt="The RoboHonk robot on the workbench, showing its camera mast, Raspberry Pi, ESP32, and drive wheels">
+
+## Dashboard
+
+![RoboHonk dashboard with the robot camera, drive controls, battery readout, and coprocessor status](docs/images/dashboard.webp)
+
+The Pi camera can show object detections and a 4×4 ToF distance overlay.
+Open the battery readout for pack voltage, signed current and power, five-minute
+graphs, and logged battery history. The pinout shows where the wheel encoders,
+ToF sensor, and INA226 connect.
+
+| Battery monitoring | Robot pinout |
+| --- | --- |
+| ![Battery detail panel with pack readings, charge and discharge totals, and graphs](docs/images/battery.webp) | ![Robot pinout showing the ESP32-S3, sensors, motor wiring, and Raspberry Pi connections](docs/images/pinout.webp) |
 
 ## ESP32-S3-Zero coprocessor
 
@@ -28,8 +45,7 @@ returns the applied value.
 
 ### Drive and ranging
 
-The Pi reads the battery on the ADS1115 and drives camera tilt on PCA9685
-channel 4. The ESP32 generates 50 Hz RC pulses on GPIO5 for the left wheel and
+The Pi drives camera tilt on PCA9685 channel 4. The ESP32 generates 50 Hz RC pulses on GPIO5 for the left wheel and
 GPIO4 for the right wheel. Left encoder A/B uses GPIO7/8 and right encoder A/B
 uses GPIO9/10. The VL53L5CX uses GPIO1 for SDA, GPIO2 for SCL, and address
 `0x29`. Connect the optional active-low INT output to GPIO3. The ESP32 polls
@@ -49,17 +65,59 @@ status lists responding addresses and shows which pins read high with weak
 internal pulldowns, before the probes enable internal pull-ups.
 
 The drive buttons and arrow keys drive while held. A quick tap gives a short
-nudge. The Pi refreshes the command while the control is held. The ESP32
-returns to neutral on release, Stop, a stall, reversed encoder feedback, or
-if the command expires. It adjusts PWM for each wheel using encoder speed and
-the measured forward and reverse effort settings.
+nudge. Slow, Normal, and Fast target 250, 360, and 450 encoder ticks per
+second in straight travel. A new drive command ramps the effort over several
+50 Hz frames. If a wheel stops making progress, the controller adds bounded
+effort before stopping both wheels. Release, Stop, reversed encoder
+feedback, and an expired command still return immediately to neutral.
+The maximum drive command is 1500 ± 260 µs. Motor-output duty depends on the
+RC driver.
 
 `GET /coprocessor` reports raw left/right counts, invalid quadrature
-transitions, both PWM pulse widths, motion state, and ToF status.
+transitions, both PWM pulse widths, motion state, estimated trip distance,
+and ToF status.
 `POST /control_motors` still accepts signed wheel targets such as
 `{"action":"ticks","left":24,"right":-24}` for short encoder-position tests.
-Ground distance and turn angle depend on the measured wheel circumference,
-encoder counts per revolution, and track width.
+Trip distance accumulates the average signed wheel travel per sample, so
+reverse travel adds distance and pivoting in place contributes approximately
+zero. The estimate uses 69 mm wheels and 11 × 4 × 21.3 ticks per wheel
+revolution. Both values are configurable in `hwDef.py`. The trip starts at
+zero when the dashboard service starts.
+
+### Battery monitor
+
+The INA226 shares the ToF sensor's ESP32 I²C bus on GPIO1 (SDA) and GPIO2
+(SCL). Connect VCC to ESP32 3V3 and GND to common ground. The firmware looks
+for the INA226 at `0x40` at 400 kHz, the same clock speed as the ToF sensor.
+Discovery can also scan `0x40` through `0x4f` at 100 kHz and try 25 kHz
+register reads at `0x40` and at the most recent address that acknowledged.
+The shunt sits in the negative return between battery negative and robot
+ground. V+ senses switched pack positive (PACK_TOP), and V− goes to robot
+ground.
+
+`GET /coprocessor` shows INA226 detection, sample age, switched bus voltage,
+and signed shunt microvolts. The dashboard and `GET /battery` prefer fresh
+INA226 readings and report volts, amps, and watts. Positive current and power
+mean net charging through the shunt. Negative readings mean discharge.
+Current and power use `ina226ShuntOhms` in `hwDef.py`, set to 0.002 Ω for an
+R002 shunt.
+When the INA226 reading is unavailable, the Pi's ADS1115 supplies voltage
+and estimated percentage, with current and power unavailable.
+
+Open the battery readout for five minutes of live charts, session net energy,
+and recorded charge and discharge in Ah and Wh. The Pi integrates current and
+power and skips gaps in INA226 readings. It records per-minute summaries in
+`~/.local/state/robohonk/battery.sqlite3` (or under `$XDG_STATE_HOME`) in
+batches about every 15 seconds. The 2S2P pack starts with 7.4 V × 4 Ah, or
+29.6 Wh nominal, in `hwDef.py`.
+
+The percentage starts from voltage. After ten minutes of stable voltage with
+net pack current at or below 80 mA in magnitude, the estimate can track
+measured charge from that voltage anchor. A measurement gap clears the
+anchor. Capacity learning uses at least a 20 percentage-point change between
+stable low-current readings and a predominantly one-way charge flow. The
+dashboard uses the median of recent qualifying windows once two are logged.
+These estimates depend on the pack's voltage curve and the measured shunt flow.
 
 ### Camera detection models
 

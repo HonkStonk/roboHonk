@@ -1,4 +1,5 @@
 #include "tof.h"
+#include "ina226.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -243,13 +244,14 @@ static bool identify_sensor(i2c_master_bus_handle_t bus, unsigned address, senso
     return false;
 }
 
-static void read_frames(void)
+static void read_frames(i2c_master_bus_handle_t bus, unsigned sda, unsigned powered_lines)
 {
     set_state("waiting");
     int64_t last_frame = esp_timer_get_time();
     while (esp_timer_get_time() - last_frame < 2000000) {
         // Fall back to the data-ready register if INT is unwired or a pulse was missed.
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000 / TOF_FRAME_HZ));
+        ina226_poll(bus, sda, powered_lines);
         uint8_t ready = 0;
         if (vl53l5cx_check_data_ready(&sensor, &ready)
             || (ready && vl53l5cx_get_ranging_data(&sensor, &results))) {
@@ -286,6 +288,7 @@ static void range_task(void *arg)
 
         const char *failure = "no_ack";
         bool have_probe = false;
+        bool waited_on_bus = false;
         for (int reversed = 0; reversed < 2; ++reversed) {
             // Only try swapped pins when the documented bus was idle and
             // the default target did not answer.
@@ -305,9 +308,12 @@ static void range_task(void *arg)
                 continue;
             }
 
-            // On this dedicated sensor bus, confirm the VL53L5CX ID before uploading firmware.
+            unsigned sda = reversed ? 2 : 1;
+            bool ina_present = ina226_poll(bus, sda, powered_lines);
+            // The INA226 address range is reserved on this shared bus. The
+            // VL53L5CX ID sequence writes to the device before reading its ID.
             for (unsigned address = 0x08; address <= 0x77; ++address) {
-                if (!saw_address(scan, address)) {
+                if ((address >= 0x40 && address <= 0x4f) || !saw_address(scan, address)) {
                     continue;
                 }
                 sensor_diagnostics_t probe = {.device_id = -1, .revision_id = -1};
@@ -325,7 +331,7 @@ static void range_task(void *arg)
                 }
                 portENTER_CRITICAL(&frame_lock);
                 selected_address = address;
-                selected_sda = reversed ? 2 : 1;
+                selected_sda = sda;
                 portEXIT_CRITICAL(&frame_lock);
                 set_state("initializing");
                 uint8_t status = vl53l5cx_init(&sensor);
@@ -333,7 +339,8 @@ static void range_task(void *arg)
                 if (!status) status = vl53l5cx_set_ranging_frequency_hz(&sensor, TOF_FRAME_HZ);
                 if (!status) status = vl53l5cx_start_ranging(&sensor);
                 if (!status) {
-                    read_frames();
+                    read_frames(bus, sda, powered_lines);
+                    ina226_release();
                     i2c_master_bus_rm_device(sensor.platform.handle);
                     i2c_del_master_bus(bus);
                     failure = "read_error";
@@ -346,7 +353,23 @@ static void range_task(void *arg)
                 failure = "init_error";
                 i2c_master_bus_rm_device(sensor.platform.handle);
             }
+            bool try_reversed = !reversed && !ina_present && scan->idle == 3
+                                && !saw_address(scan, TOF_ADDRESS);
+            if (!try_reversed) {
+                set_state(failure);
+                // Keep battery telemetry live while the ToF is missing or retrying.
+                int64_t retry_at = esp_timer_get_time() + 2500000;
+                while (esp_timer_get_time() < retry_at) {
+                    ina226_poll(bus, sda, powered_lines);
+                    vTaskDelay(pdMS_TO_TICKS(40));
+                }
+                waited_on_bus = true;
+            }
+            ina226_release();
             i2c_del_master_bus(bus);
+            if (!try_reversed) {
+                break;
+            }
         }
 retry:
         portENTER_CRITICAL(&frame_lock);
@@ -356,7 +379,9 @@ retry:
         }
         portEXIT_CRITICAL(&frame_lock);
         set_state(failure);
-        vTaskDelay(pdMS_TO_TICKS(2500));
+        if (!waited_on_bus) {
+            vTaskDelay(pdMS_TO_TICKS(2500));
+        }
     }
 }
 

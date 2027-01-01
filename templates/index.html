@@ -30,11 +30,12 @@
                 <span class="pi-input">Pi input <span id="pi-voltage">—</span></span>
             </div>
             <button type="button" id="open-pi-health" aria-haspopup="dialog" aria-controls="pi-health-dialog">Pi health</button>
-            <div class="battery" id="battery" aria-label="Battery">
+            <button type="button" class="battery" id="battery" aria-haspopup="dialog"
+                    aria-controls="battery-dialog" aria-label="Battery details">
                 <span class="battery-icon" aria-hidden="true"><span id="battery-level"></span></span>
                 <span id="battery-reading">—</span>
                 <span id="battery-voltage"></span>
-            </div>
+            </button>
         </div>
     </header>
 
@@ -81,7 +82,16 @@
 
         <div class="controls">
             <section class="panel drive" aria-labelledby="drive-heading">
-                <div class="panel-heading"><h2 id="drive-heading">Drive</h2></div>
+                <div class="panel-heading">
+                    <h2 id="drive-heading">Drive</h2>
+                    <label class="drive-speed">Speed
+                        <select id="drive-speed">
+                            <option value="slow">Slow</option>
+                            <option value="normal" selected>Normal</option>
+                            <option value="fast">Fast</option>
+                        </select>
+                    </label>
+                </div>
                 <div class="dpad">
                     <button class="forward" data-drive="forward" type="button" aria-label="Forward" title="Forward (↑)"><svg><use href="#icon-up"/></svg> <span>Forward</span></button>
                     <button class="left" data-drive="left" type="button" aria-label="Left" title="Left (←)"><svg class="turn-left"><use href="#icon-up"/></svg> <span>Left</span></button>
@@ -92,6 +102,7 @@
                 <div class="drive-readings">
                     <p class="detail">Tap to nudge. Hold to drive.</p>
                     <p id="drive-status" class="detail" role="status"></p>
+                    <p id="distance-reading" class="detail"></p>
                     <p id="encoder-reading" class="detail"></p>
                 </div>
             </section>
@@ -130,6 +141,45 @@
             </section>
         </div>
     </main>
+
+    <dialog id="battery-dialog" class="health-dialog battery-dialog panel" aria-labelledby="battery-heading">
+        <div class="panel-heading">
+            <h2 id="battery-heading">Battery</h2>
+            <form method="dialog"><button autofocus>Close</button></form>
+        </div>
+        <div class="battery-details">
+            <p id="battery-source" class="detail">Waiting for battery readings</p>
+            <dl class="battery-metrics">
+                <div><dt>Pack voltage</dt><dd id="battery-detail-voltage">—</dd></div>
+                <div><dt>Pack current</dt><dd id="battery-detail-current">—</dd></div>
+                <div><dt>Pack power</dt><dd id="battery-detail-power">—</dd></div>
+                <div><dt>Estimated remaining</dt><dd id="battery-detail-remaining">—</dd></div>
+                <div><dt>Nominal capacity</dt><dd id="battery-detail-capacity">—</dd></div>
+                <div><dt>Net energy since service start</dt><dd id="battery-detail-net">—</dd></div>
+            </dl>
+            <p class="detail">Positive current and power mean net charging. Negative means the pack is supplying the robot.</p>
+            <p id="battery-estimate" class="detail"></p>
+            <section class="battery-history" aria-labelledby="battery-pack-history-heading">
+                <h3 id="battery-pack-history-heading">Pack history</h3>
+                <dl class="battery-metrics">
+                    <div><dt>Charged · last 24 h</dt><dd id="battery-day-charge">—</dd></div>
+                    <div><dt>Discharged · last 24 h</dt><dd id="battery-day-discharge">—</dd></div>
+                    <div><dt>Voltage range · last 24 h</dt><dd id="battery-day-voltage">—</dd></div>
+                    <div><dt>Charged · all logged time</dt><dd id="battery-total-charge">—</dd></div>
+                    <div><dt>Discharged · all logged time</dt><dd id="battery-total-discharge">—</dd></div>
+                    <div><dt>Capacity from measurements</dt><dd id="battery-learned-capacity">—</dd></div>
+                </dl>
+                <p id="battery-learning" class="detail"></p>
+            </section>
+            <div class="battery-history" aria-labelledby="battery-history-heading">
+                <h3 id="battery-history-heading">Last 5 minutes</h3>
+                <figure><figcaption>Voltage (V)</figcaption><canvas id="battery-chart-voltage" aria-label="Pack voltage history" role="img"></canvas></figure>
+                <figure><figcaption>Current (A)</figcaption><canvas id="battery-chart-current" aria-label="Signed pack current history" role="img"></canvas></figure>
+                <figure><figcaption>Power (W)</figcaption><canvas id="battery-chart-power" aria-label="Signed pack power history" role="img"></canvas></figure>
+                <div class="battery-chart-time detail"><span>5 min ago</span><span>Now</span></div>
+            </div>
+        </div>
+    </dialog>
 
     <dialog id="pi-health-dialog" class="health-dialog panel" aria-labelledby="pi-health-heading">
         <div class="panel-heading">
@@ -179,12 +229,7 @@
             <h2 id="pinout-heading">Robot pinout</h2>
             <form method="dialog"><button autofocus>Close</button></form>
         </div>
-        <div class="pinout-diagrams">
-            <img src="{{ url_for('static', filename='pinout.svg') }}" width="560" height="788" loading="lazy"
-                alt="ToF jumpers on the ESP32 left header: GND to GND, 3V3 to 3V3, GPIO1 to SDA, GPIO2 to SCL, and optional GPIO3 to INT. Leave RST open. Pi USB-A connects to ESP32 USB-C. Pi CSI connects to the AI Camera. Pi pin 3 GPIO2 SDA and pin 5 GPIO3 SCL share I²C between the PCA9685 and ADS1115. PCA9685 channel 4 drives the 5 V camera tilt servo. ADS1115 A0 reads the battery through a voltage divider.">
-            <img src="{{ url_for('static', filename='encoder-pinout.svg') }}" width="560" height="903" loading="lazy"
-                alt="Each motor harness, viewed as in the photo with the board facing you and cable down, has white motor, blue encoder power, green phase B, yellow phase A, black encoder ground, and red motor wires from left to right. White and red go to that motor's driver outputs. Both encoders share ESP32 3V3 on blue and GND on black. Left wheel yellow A goes to GPIO7 and green B to GPIO8. Right wheel yellow A goes to GPIO9 and green B to GPIO10. With ESP32 components facing you and USB-C up, GPIO7 through GPIO10 are the bottom four pins on the right header, counted from the bottom. Check for 3.3 V logic before attaching A and B. RC PWM on the ESP32 left header uses GPIO5 for the left driver and GPIO4 for the right driver. Share signal ground and keep driver power.">
-        </div>
+        {% include 'pinout.html' %}
     </dialog>
 </body>
 </html>

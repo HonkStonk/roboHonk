@@ -5,6 +5,7 @@ from concurrent.futures import Future
 import fcntl
 import hashlib
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ import time
 
 import serial
 from serial.tools import list_ports
+import hwDef
 
 
 FIRMWARE = Path(__file__).resolve().with_name("firmware")
@@ -29,6 +31,11 @@ FLASH_SIZE = 4 * 1024 * 1024
 FLASH_BAUD = 921600
 TRUSTED_SERIALS = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "robohonk" / "coprocessor-serials"
 LOG = logging.getLogger(__name__)
+METRES_PER_TICK = math.pi * hwDef.wheelDiameterMm / (1000 * hwDef.wheelEncoderTicksPerRevolution)
+
+
+def encoder_delta(current, previous):
+    return (current - previous + (1 << 31)) % (1 << 32) - (1 << 31)
 
 
 def firmware_version():
@@ -183,6 +190,19 @@ def exchange(link, command, values=()):
             return dict(scans=scans, count=count, selected_address=f"0x{address:02x}" if address else None,
                         selected_sda=sda or None,
                         external_high=[pin for pin in (1, 2) if external_high & (1 << (pin - 1))])
+        if command == "INA226" and len(words) == 13 and words[:2] == [command, request_id]:
+            address, age_ms, bus_raw, shunt_raw, sda, pullups, khz, probed, manufacturer, die = map(int, words[3:])
+            fresh = words[2] == "reading" and 0 <= age_ms <= 600
+            return dict(state=words[2], address=f"0x{address:02x}" if address else None,
+                        age_ms=age_ms if age_ms >= 0 else None,
+                        bus_voltage=bus_raw * 0.00125 if fresh else None,
+                        shunt_microvolts=shunt_raw * 2.5 if fresh else None,
+                        shunt_saturated=shunt_raw in (-32768, 32767) if fresh else None,
+                        sda=sda or None, bus_khz=khz or None,
+                        probed_address=f"0x{probed:02x}" if probed else None,
+                        manufacturer_id=f"0x{manufacturer:04x}" if manufacturer >= 0 else None,
+                        die_id=f"0x{die:04x}" if die >= 0 else None,
+                        external_high=[pin for bit, pin in enumerate((1, 2)) if pullups & (1 << bit)])
         if words == ["ACCEPTED", request_id]:
             return None
         if command == "HELLO":
@@ -206,6 +226,7 @@ def exchange(link, command, values=()):
 class Coprocessor:
     def __init__(self, motor_map=None):
         self.motor_map = motor_map
+        self.distance_m = 0.0
         self.pending_command = None
         self.version = firmware_version()
         self.lock = Lock()
@@ -231,9 +252,16 @@ class Coprocessor:
         with self.lock:
             return self.state.get("tof"), self.state.get("_tof_received_at")
 
+    def battery_snapshot(self):
+        with self.lock:
+            received_at = self.state.get("_ina226_received_at")
+            if received_at is not None and time.monotonic() - received_at <= 2:
+                return self.state["ina226"]
+            return None
+
     def status(self):
         with self.lock:
-            return {key: value for key, value in self.state.items() if key != "_tof_received_at"}
+            return {key: value for key, value in self.state.items() if not key.startswith("_")}
 
     def set_rgb(self, rgb):
         with self.lock:
@@ -377,7 +405,8 @@ class Coprocessor:
                             firmware_name=f"RoboHonk Coprocessor v{(FIRMWARE / 'VERSION').read_text().strip()}",
                             device=port.serial_number or port.location, rgb=rgb)
             heartbeat = time.monotonic() + 2
-            next_motion_sample = next_tof_sample = next_i2c_sample = 0
+            next_motion_sample = next_tof_sample = next_i2c_sample = next_ina226_sample = 0
+            previous_ticks = None
             while key in candidates():
                 with self.lock:
                     command = self.pending_command
@@ -404,6 +433,16 @@ class Coprocessor:
                         raise RuntimeError("The coprocessor firmware changed. Reconnect it to check again.")
                 elif time.monotonic() >= next_motion_sample:
                     motion = exchange(link, "MOTION")
+                    if self.motor_map and motion["calibrated"]:
+                        ticks = motion["left_ticks"], motion["right_ticks"]
+                        if previous_ticks is not None:
+                            left = encoder_delta(ticks[0], previous_ticks[0]) * self.motor_map[3]
+                            right = encoder_delta(ticks[1], previous_ticks[1]) * self.motor_map[4]
+                            self.distance_m += abs((left + right) / 2) * METRES_PER_TICK
+                        previous_ticks = ticks
+                        motion["distance_m"] = self.distance_m
+                    else:
+                        previous_ticks = None
                     with self.lock:
                         self.state["motion"] = motion
                     next_motion_sample = time.monotonic() + 0.20
@@ -421,8 +460,16 @@ class Coprocessor:
                         self.state["tof_bus"] = scan
                     next_i2c_sample = time.monotonic() + 1
                     continue
+                elif time.monotonic() >= next_ina226_sample:
+                    battery = exchange(link, "INA226")
+                    with self.lock:
+                        self.state["ina226"] = battery
+                        self.state["_ina226_received_at"] = time.monotonic()
+                    next_ina226_sample = time.monotonic() + 0.5
+                    continue
                 else:
-                    next_sample = min(heartbeat, next_motion_sample, next_tof_sample, next_i2c_sample)
+                    next_sample = min(heartbeat, next_motion_sample, next_tof_sample,
+                                      next_i2c_sample, next_ina226_sample)
                     self.pending_event.wait(max(0, next_sample - time.monotonic()))
                     continue
                 with self.lock:
