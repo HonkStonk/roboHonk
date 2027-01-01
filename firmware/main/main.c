@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "ina226.h"
 #include "motion.h"
+#include "servo_bus.h"
 #include "tof.h"
 
 #define LED_GPIO 21
@@ -61,6 +62,9 @@ static void handle_command(const char *line)
         }
         if (!length) {
             length = ina226_command(line, response, sizeof(response));
+        }
+        if (!length) {
+            length = servo_bus_command(line, response, sizeof(response));
         }
         if (!length) {
             return;

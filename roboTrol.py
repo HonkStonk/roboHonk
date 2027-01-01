@@ -289,6 +289,62 @@ def coprocessor_status():
     return jsonify(coprocessor.status())
 
 
+@app.get("/servo")
+def servo_page():
+    return render_template("servo.html")
+
+
+@app.get("/servo-bus")
+def servo_bus_feedback():
+    servo_id = request.args.get("id", "1")
+    if not servo_id.isascii() or not servo_id.isdecimal() or len(servo_id) > 3 or int(servo_id) > 253:
+        return jsonify(error="Use a servo ID from 0 to 253."), 400
+    try:
+        return jsonify(coprocessor.command("SERVO", int(servo_id)))
+    except (CommandRejected, OSError) as error:
+        return jsonify(error=str(error)), 503
+
+
+@app.post("/servo-bus/nudge")
+@app.post("/servo-bus/move")
+def servo_bus_move():
+    if request.headers.get("Origin") != request.host_url.rstrip("/"):
+        return jsonify(error="Use the local dashboard origin for servo moves."), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="Expected a servo command."), 400
+    servo_id = data.get("id", 1)
+    if type(servo_id) is not int or not 0 <= servo_id <= 253:
+        return jsonify(error="Use a servo ID from 0 to 253."), 400
+    if request.path.endswith("/move"):
+        command, value = "SERVO_MOVE", data.get("target")
+        if type(value) is not int or not 0 <= value <= 4095:
+            return jsonify(error="Use a target from 0 to 4095 encoder ticks."), 400
+        speed = data.get("speed", 100)
+        if type(speed) is not int or (speed != 0 and (not 100 <= speed <= 900 or speed % 50)):
+            return jsonify(error="Use 0 for Max or 100 to 900 in steps of 50 ticks per second."), 400
+        arguments = (servo_id, value, speed)
+    else:
+        command, value = "SERVO_NUDGE", data.get("offset")
+        if type(value) is not int or not 1 <= abs(value) <= 24:
+            return jsonify(error="Use an offset from −24 to +24 ticks, excluding zero."), 400
+        arguments = (servo_id, value)
+    if power_requested.is_set():
+        return jsonify(error="A Pi power action is underway."), 409
+    try:
+        return jsonify(coprocessor.command(command, *arguments))
+    except CommandRejected as error:
+        message = {
+            "servo_position_mode": "Could not verify that the servo is in position mode.",
+            "servo_position_unavailable": "Could not read the starting position.",
+            "servo_phase_unavailable": "Could not verify the servo's speed configuration.",
+            "bounds": "The target is outside the servo range or more than 180° from its current position.",
+            "busy": "The coprocessor is busy. Try again.",
+        }.get(str(error), str(error))
+        return jsonify(error=message), 409
+    except OSError as error:
+        return jsonify(error=str(error)), 503
+
 @app.post("/coprocessor/rgb")
 def coprocessor_rgb():
     data = request.get_json(silent=True)

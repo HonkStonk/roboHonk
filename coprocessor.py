@@ -156,6 +156,31 @@ def exchange(link, command, values=()):
         buffer.clear()
         if len(words) == 3 and words[:2] == ["ERROR", request_id]:
             raise CommandRejected(words[2])
+        if command == "SERVO" and len(words) in (10, 17) and words[:2] == [command, request_id]:
+            servo_id, error, position, voltage, temperature, received, idle = map(int, words[3:10])
+            servo = dict(state=words[2], id=servo_id, status=error if error >= 0 else None,
+                         position_raw=position if position >= 0 else None,
+                         voltage=voltage / 10 if voltage >= 0 else None,
+                         temperature_c=temperature if temperature >= 0 else None,
+                         rx_bytes=received, idle_level=idle, baud=1000000, gpio=11)
+            if len(words) == 17:
+                speed, load, fault, moving, goal, current, phase = map(int, words[10:])
+                speed_ticks = (-(speed & 0x7fff) if speed & 0x8000 else speed) * (1 if phase & 4 else 50)
+                load_units = -(load & 0x3ff) if load & 0x400 else load & 0x3ff
+                servo.update(speed_deg_s=speed_ticks * 360 / 4096 if speed >= 0 and phase >= 0 else None,
+                             load_percent=load_units / 10 if load >= 0 else None,
+                             current_a=(current & 0x7fff) * 0.0065 if current >= 0 and phase >= 0 and not phase & 0x20 else None,
+                             fault_flags=fault if fault >= 0 else None,
+                             moving=bool(moving) if moving >= 0 else None,
+                             target_raw=goal if goal >= 0 else None)
+            return servo
+        if command in ("SERVO_NUDGE", "SERVO_MOVE") and len(words) in (6, 8) and words[:2] == [command, request_id]:
+            servo_id, position, goal, status = map(int, words[2:6])
+            result = dict(id=servo_id, start=position, target=goal,
+                          status=status if status >= 0 else None)
+            if len(words) == 8:
+                result["speed_register"], result["acceleration_register"] = map(int, words[6:])
+            return result
         if command == "MOTION" and len(words) == 10 and words[:2] == [command, request_id]:
             left, right, left_invalid, right_invalid, gpio4, gpio5, mapped = map(int, words[2:9])
             return dict(left_ticks=left, right_ticks=right, left_invalid=left_invalid,

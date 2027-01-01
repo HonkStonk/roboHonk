@@ -8,40 +8,53 @@
     ('GPIO4', 'right', 'RIGHT PWM'), ('GPIO5', 'left', 'LEFT PWM'), ('GPIO6', '', '')
 ] %}
 {% set esp_right = [
-    ('TX', '', ''), ('RX', '', ''), ('GPIO13', '', ''), ('GPIO12', '', ''), ('GPIO11', '', ''),
+    ('TX', '', ''), ('RX', '', ''), ('GPIO13', '', ''), ('GPIO12', '', ''), ('GPIO11', 'int', 'SERVO DATA'),
     ('GPIO10', 'right', 'RIGHT B'), ('GPIO9', 'right', 'RIGHT A'),
     ('GPIO8', 'left', 'LEFT B'), ('GPIO7', 'left', 'LEFT A')
 ] %}
 
 <div class="pinout-body">
     <div class="pinout-grid">
-        <section class="pin-card pin-esp" aria-labelledby="esp-pinout-heading">
-            <h3 id="esp-pinout-heading">ESP32-S3-Zero</h3>
-            <p class="pin-caption">Component side facing you · USB-C up</p>
-            <div class="pin-board">
-                <div class="pin-board-outline" aria-hidden="true">
-                    <span class="pin-usb">USB-C</span>
-                    <span class="pin-chip"></span>
+        <div class="pin-esp pin-esp-stack">
+            <section class="pin-card" aria-labelledby="esp-pinout-heading">
+                <h3 id="esp-pinout-heading">ESP32-S3-Zero</h3>
+                <p class="pin-caption">Component side facing you · USB-C up</p>
+                <div class="pin-board">
+                    <div class="pin-board-outline" aria-hidden="true">
+                        <span class="pin-usb">USB-C</span>
+                        <span class="pin-chip"></span>
+                    </div>
+                    <div class="pin-bank pin-bank-left" aria-label="Left header from top to bottom">
+                        {% for pin, style, label in esp_left %}
+                            <div class="pin-row{% if style %} net-{{ style }}{% endif %}">
+                                {% if label %}{{ net(style, label) }}{% endif %}
+                                <span class="pin-number">{{ pin }}</span><span class="pin-pad" aria-hidden="true"></span>
+                            </div>
+                        {% endfor %}
+                    </div>
+                    <div class="pin-bank pin-bank-right" aria-label="Right header from top to bottom">
+                        {% for pin, style, label in esp_right %}
+                            <div class="pin-row{% if style %} net-{{ style }}{% endif %}">
+                                <span class="pin-pad" aria-hidden="true"></span><span class="pin-number">{{ pin }}</span>
+                                {% if label %}{{ net(style, label) }}{% endif %}
+                            </div>
+                        {% endfor %}
+                    </div>
                 </div>
-                <div class="pin-bank pin-bank-left" aria-label="Left header from top to bottom">
-                    {% for pin, style, label in esp_left %}
-                        <div class="pin-row{% if style %} net-{{ style }}{% endif %}">
-                            {% if label %}{{ net(style, label) }}{% endif %}
-                            <span class="pin-number">{{ pin }}</span><span class="pin-pad" aria-hidden="true"></span>
-                        </div>
-                    {% endfor %}
-                </div>
-                <div class="pin-bank pin-bank-right" aria-label="Right header from top to bottom">
-                    {% for pin, style, label in esp_right %}
-                        <div class="pin-row{% if style %} net-{{ style }}{% endif %}">
-                            <span class="pin-pad" aria-hidden="true"></span><span class="pin-number">{{ pin }}</span>
-                            {% if label %}{{ net(style, label) }}{% endif %}
-                        </div>
-                    {% endfor %}
-                </div>
-            </div>
-            <p class="pin-caption">{{ net('usb', 'USB DATA + POWER') }} from Pi USB-A</p>
-        </section>
+                <p class="pin-caption">{{ net('usb', 'USB DATA + POWER') }} from Pi USB-A</p>
+            </section>
+
+            <section class="pin-card" aria-labelledby="servo-pinout-heading">
+                <h3 id="servo-pinout-heading">ST3215-7.4V bus servo</h3>
+                <p class="pin-caption">ID 1 · one-wire UART · 1 Mbps</p>
+                <dl class="pin-map">
+                    <dt>DATA</dt><dd>{{ net('int', 'SERVO DATA') }} <small>GPIO11 through 330 Ω series resistance</small></dd>
+                    <dt>Pull-up</dt><dd>{{ net('logic', 'ESP 3V3') }} <small>2.2 kΩ to DATA on the servo side of the series resistor</small></dd>
+                    <dt>Power</dt><dd><small>Servo supply, 4–7.4 V</small></dd>
+                    <dt>GND</dt><dd>{{ net('ground', 'GND') }} <small>Shared by the servo supply and ESP32</small></dd>
+                </dl>
+            </section>
+        </div>
 
         <div class="pin-peripherals">
             <section class="pin-card" aria-labelledby="tof-pinout-heading">

@@ -13,11 +13,15 @@ and watch the estimated trip distance from the wheel encoders.
 The Pi camera can show object detections and a 4×4 ToF distance overlay.
 Open the battery readout for pack voltage, signed current and power, five-minute
 graphs, and logged battery history. The pinout shows where the wheel encoders,
-ToF sensor, and INA226 connect.
+ToF sensor, INA226, and ST3215 servo connect.
 
 | Battery monitoring | Robot pinout |
 | --- | --- |
-| ![Battery detail panel with pack readings, charge and discharge totals, and graphs](docs/images/battery.webp) | ![Robot pinout showing the ESP32-S3, sensors, motor wiring, and Raspberry Pi connections](docs/images/pinout.webp) |
+| ![Battery detail panel with pack readings, charge and discharge totals, and graphs](docs/images/battery.webp) | ![Robot pinout with the ESP32-S3, ST3215 pull-up, sensors, wheel wiring, and Raspberry Pi connections](docs/images/pinout.webp) |
+
+Open **Servo** on the dashboard for the ST3215 bench controls and live feedback.
+
+![Servo page with target angle control and live encoder, voltage, and temperature readings](docs/images/servo.webp)
 
 ## ESP32-S3-Zero coprocessor
 
@@ -118,6 +122,37 @@ anchor. Capacity learning uses at least a 20 percentage-point change between
 stable low-current readings and a predominantly one-way charge flow. The
 dashboard uses the median of recent qualifying windows once two are logged.
 These estimates depend on the pack's voltage curve and the measured shunt flow.
+
+### ST3215-7.4V servo bus
+
+The Waveshare ESP32-S3-Zero routes **UART1 TX and RX to GPIO11** for the
+ST3215's single-wire half-duplex DATA line. The GPIO is open-drain and
+UART1 runs at **1 Mbps, 8N1**. The Pi talks to the ESP32 over its native USB
+Serial/JTAG connection.
+
+| Servo connection | ESP32-side wiring |
+| --- | --- |
+| DATA | GPIO11 through a 330 Ω series resistor. Use a half-duplex buffer for DATA levels beyond the ESP32-S3 GPIO input range. |
+| DATA pull-up | 2.2 kΩ from ESP32 3V3 to DATA, on the servo side of the series resistor. |
+| GND | Common ground between ESP32 GND and the servo supply. |
+| Power | Separate 4–7.4 V servo supply. ESP32 3V3 supplies the pull-up. |
+
+`GET /servo-bus?id=1` reads encoder position, shaft speed, motor drive duty,
+motor phase current, supply voltage, temperature, the moving flag, and status
+if the servo replies. The firmware checks the reply checksum and ignores
+the echo of its own request.
+
+`POST /servo-bus/nudge` accepts a servo ID and signed offset of up to
+24 ticks. It checks position mode and reads the current position before
+sending one slow relative move. Read feedback afterward to confirm travel
+even if the write acknowledgement was lost.
+
+The **Servo** page at `/servo` takes the opening position as 0° and offers
+up to ±90° for ID 1, within the encoder's single-turn range. Slow, Normal,
+and Fast target about 9, 40, and 79°/s. **Max** requests full speed and
+maximum acceleration. The page sends an absolute target through
+`POST /servo-bus/move` when you select **Move to target** or **Return to 0°**
+and uses encoder feedback to confirm the move.
 
 ### Camera detection models
 

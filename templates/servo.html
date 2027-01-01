@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#111512">
+    <title>Servo · RoboHonk</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='control.css') }}">
+    <script defer src="{{ url_for('static', filename='servo.js') }}"></script>
+</head>
+<body>
+    <header class="masthead servo-header">
+        <div>
+            <h1>Servo</h1>
+            <p class="detail">ST3215-7.4V · ID 1 · GPIO11 · 1 Mbps</p>
+        </div>
+        <a class="page-link" href="{{ url_for('index') }}">Back to dashboard</a>
+    </header>
+
+    <main class="servo-layout">
+        <section class="panel" aria-labelledby="servo-control-heading">
+            <div class="panel-heading">
+                <h2 id="servo-control-heading">Position control</h2>
+                <span class="connection" id="servo-connection" data-phase="checking">Connecting</span>
+            </div>
+            <div class="servo-content">
+                <p class="detail">0° is the position where you opened this page. Keep the horn clear before moving.</p>
+                <div class="servo-target-label">
+                    <label for="servo-target">Target angle</label>
+                    <output id="servo-target-value" for="servo-target">0°</output>
+                </div>
+                <input id="servo-target" type="range" min="-90" max="90" step="1" value="0" disabled>
+                <div class="servo-scale" aria-hidden="true">
+                    <span id="servo-target-min">−90°</span><span id="servo-target-max">+90°</span>
+                </div>
+                <label class="servo-speed" for="servo-speed">Speed
+                    <select id="servo-speed" disabled>
+                        <option value="100">Slow · 9°/s</option>
+                        <option value="450" selected>Normal · 40°/s</option>
+                        <option value="900">Fast · 79°/s</option>
+                        <option value="0">Max · full speed</option>
+                    </select>
+                </label>
+                <div class="servo-actions">
+                    <button type="button" class="servo-primary" id="servo-move" disabled>Move to target</button>
+                    <button type="button" id="servo-center" disabled>Return to 0°</button>
+                </div>
+                <p class="detail servo-message" id="servo-message" role="status">Waiting for position feedback.</p>
+            </div>
+        </section>
+
+        <section class="panel" aria-labelledby="servo-feedback-heading">
+            <div class="panel-heading">
+                <h2 id="servo-feedback-heading">Live feedback</h2>
+                <span class="detail" id="servo-moving"></span>
+            </div>
+            <div class="servo-content">
+                <div class="servo-dial" aria-hidden="true">
+                    <span class="servo-needle" id="servo-needle"></span>
+                </div>
+                <p class="servo-angle" id="servo-angle">—</p>
+                <dl class="battery-metrics servo-metrics">
+                    <div><dt>Encoder</dt><dd id="servo-position">—</dd></div>
+                    <div><dt>Supply</dt><dd id="servo-voltage">—</dd></div>
+                    <div><dt>Temperature</dt><dd id="servo-temperature">—</dd></div>
+                    <div><dt>Motor current</dt><dd id="servo-current">—</dd></div>
+                    <div><dt>Shaft speed</dt><dd id="servo-velocity">—</dd></div>
+                    <div><dt>Drive duty</dt><dd id="servo-load">—</dd></div>
+                </dl>
+            </div>
+        </section>
+
+        <section class="panel servo-wiring" aria-labelledby="servo-wiring-heading">
+            <div class="panel-heading"><h2 id="servo-wiring-heading">ESP32-S3-Zero wiring</h2></div>
+            <div class="servo-content">
+                <p class="detail">UART1 runs at 1 Mbps, 8N1. TX and RX share one open-drain GPIO for half-duplex communication.</p>
+                <dl class="health-readings servo-wiring-map">
+                    <dt>DATA</dt><dd>GPIO11 through 330 Ω in series</dd>
+                    <dt>Pull-up</dt><dd>2.2 kΩ from DATA to ESP32 3V3, on the servo side of the series resistor</dd>
+                    <dt>Ground</dt><dd>Servo supply GND and ESP32 GND are common</dd>
+                    <dt>Servo power</dt><dd>Separate 4–7.4 V supply</dd>
+                </dl>
+            </div>
+        </section>
+    </main>
+</body>
+</html>
